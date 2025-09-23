@@ -1,0 +1,35 @@
+data_file: "data/BC_merged.npy"
+out_file: "out/bc"
+
+# intra-penalty, inter-penalty
+l1:
+  - 0.3, 0.3
+rho: 0.3
+sigma: 0.2
+gamma: 0.6
+split:
+  - 300628
+  - 316953
+  - 317314
+tau_init: 0.01
+eps: 1e-7
+
+max_round: 3
+max_outer: 10
+max_inner: 10
+
+#cfg for big data
+row_min: 1000
+row_max: 1050
+row_divide: 2
+total_device: 2
+# label_start: 0
+
+log_file: log/out
+log_interval: 5
+
+resume:
+# resume_from_whole: omics_500k/omega72.npz
+resume_from_prev: False
+CUDA: False
+float64: True
