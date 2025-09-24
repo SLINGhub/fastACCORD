@@ -365,7 +365,7 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
         if newt_set.sum().item() > 0:
             logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=newt_set.sum().item()))
             for j in cur_ind[newt_set]:
-                omega[j], d[j], converged[j] = global_seminewt(X, omega[j], d[j], lamb_mat[j], j, cfg, logger, device)
+                omega[j], d[j], converged[j] = global_seminewt(X, omega[j], d[j], lamb_mat[j], j + d_off, cfg, logger, device)
                 if converged[j]:
                     converge_count += 1
         if (~converged).sum().item() > 0: # Proximal update for rows that did not converge
