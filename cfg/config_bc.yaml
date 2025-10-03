@@ -4,6 +4,7 @@ out_file: "out/bc"
 # intra-penalty, inter-penalty
 l1:
   - 0.3, 0.3
+  - 0.25, 0.25
 rho: 0.3
 sigma: 0.2
 gamma: 0.6
@@ -21,7 +22,7 @@ max_inner: 10
 #cfg for big data
 row_min: 1000
 row_max: 1050
-row_divide: 2
+row_divide: 4
 total_device: 2
 # label_start: 0
 
@@ -30,6 +31,5 @@ log_interval: 5
 
 resume:
 # resume_from_whole: omics_500k/omega72.npz
-resume_from_prev: False
 CUDA: False
 float64: True

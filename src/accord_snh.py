@@ -336,11 +336,8 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
 
     # Initialize omega and d
     if omega is None:
-        if cfg["resume"] is not None:
-            omega = torch.from_numpy(sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], lambs[0], lambs[1], label)).todense()).to(dtype = flt, device = device)
-        else:  
-            omega = torch.zeros(b_size, p,dtype=flt).to(device)
-            omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
+        omega = torch.zeros(b_size, p,dtype=flt).to(device)
+        omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
 
     d = -X.T[part[0]:part[1],:] @ X / n
     converged = torch.zeros(b_size, dtype=torch.bool, device=device)
@@ -348,6 +345,7 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
     f2 = obj_F2(omega, d, lamb_mat, all_ind + d_off)
 
     logger.info("Setup Complete")
+    logger.info("Penalty lambda: (%.2f, %.2f)" % (lambs[0], lambs[1]))
     logger.info("Iterate size: (%d, %d)" % omega.size())
     logger.info("Starting from: %d" % d_off)
     # logger.info("Omega_nnz: %d" % torch.sum(omega != 0.0))
