@@ -37,18 +37,10 @@ args = parser.parse_args()
 with open(args.config) as f:
     config = yaml.safe_load(f)
 
-
 cfg = {**DEFAULT_CONFIG, **config}
 lamb = tuple(float(item.strip()) for item in cfg["l1"][0].split(','))
 flt = torch.float64 if cfg["float64"] else torch.float32
 num_workers = int(cfg["total_device"])
-
-X = np.load(cfg["data_file"])
-n, p = X.shape
-try:
-    split = torch.tensor([0] + cfg["split"] + [p])
-except KeyError:
-    split = torch.tensor([0, p])
 
 def partition_range(start, stop, num_partitions):
     """
@@ -74,6 +66,7 @@ def run_process(queue, results_queue, semaphore, main_logger, row_id, lambs, par
         proc_id = queue.get()
         # try:
         device = torch.device(f"cuda:{proc_id}" if cfg["CUDA"] and torch.cuda.is_available() else "cpu")
+        X = torch.from_numpy(np.load(cfg["data_file"])).type(flt).to(device)
 
         omega_old = None
         if cfg["resume_from_whole"] is not None:
@@ -87,7 +80,7 @@ def run_process(queue, results_queue, semaphore, main_logger, row_id, lambs, par
         for lamb in lambs:
             lam = tuple(float(item.strip()) for item in lamb.split(','))
             logger = setup_logger(cfg, proc_id)
-            omega_old, finished = accord_snh(torch.from_numpy(X).type(flt).to(device), lam, cfg, logger, part = parts[row_id], omega = omega_old, label = row_id + cfg["label_start"], device = device)
+            omega_old, finished = accord_snh(X, lam, cfg, logger, part = parts[row_id], omega = omega_old, label = row_id + cfg["label_start"], device = device)
             results_queue.put((row_id, finished, lam[0], lam[1]))
         main_logger.info(f"Process {row_id} Complete.")
         # except Exception as ee:
@@ -100,12 +93,12 @@ if __name__ == "__main__":
     lambs = cfg["l1"]
     main_logger = setup_main_logger(args.log)
 
-    mp.set_start_method('spawn')
+    mp.set_start_method('spawn', force=True)
     proc_queue = mp.Queue()
     for i in range(num_workers):
         proc_queue.put(i)
     semaphore = mp.Semaphore(num_workers)
-    
+
     # for lamb in lambs:
     # lam = tuple(float(item.strip()) for item in lamb.split(','))
     main_logger.info("Start Time: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
