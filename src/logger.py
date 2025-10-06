@@ -12,33 +12,34 @@ class RelativeSecondsFormatter(logging.Formatter):
         record.relative_seconds = elapsed_seconds
         return super().format(record)
     
-def setup_logger(cfg, lamb, log_id):
-    log_filename = f"{cfg['log_file']}_{round(float(lamb[0]) * 100)}_{round(float(lamb[1]) * 100)}_{log_id}.log"
-    logger = logging.getLogger(f"relative_seconds_{log_id}")
-    logger.setLevel(logging.DEBUG)
+# def setup_logger(cfg, lamb, log_id):
+#     log_filename = f"{cfg['log_file']}_{round(float(lamb[0]) * 100)}_{round(float(lamb[1]) * 100)}_{log_id}.log"
+#     logger = logging.getLogger(f"relative_seconds_{log_id}")
+#     logger.setLevel(logging.DEBUG)
 
-    # Prevent duplicate handlers
-    if not logger.handlers:
-        formatter = RelativeSecondsFormatter('[%(relative_seconds).2f] %(message)s')
-        # create a file handler
-        fh = logging.FileHandler(log_filename)
-        fh.setLevel(logging.INFO)
-        fh.setFormatter(formatter)
-        logger.addHandler(fh)
+#     # Prevent duplicate handlers
+#     if not logger.handlers:
+#         formatter = RelativeSecondsFormatter('[%(relative_seconds).2f] %(message)s')
+#         # create a file handler
+#         fh = logging.FileHandler(log_filename)
+#         fh.setLevel(logging.INFO)
+#         fh.setFormatter(formatter)
+#         logger.addHandler(fh)
 
-        # for log_id = 0, also log to console
-        # if log_id == 0 :
-        #     ch = logging.StreamHandler(sys.stdout)
-        #     ch.setLevel(logging.DEBUG)
-        #     ch.setFormatter(formatter)
-        #     logger.addHandler(ch)
+#         # for log_id = 0, also log to console
+#         # if log_id == 0 :
+#         #     ch = logging.StreamHandler(sys.stdout)
+#         #     ch.setLevel(logging.DEBUG)
+#         #     ch.setFormatter(formatter)
+#         #     logger.addHandler(ch)
     
-    return logger
+#     return logger
 
 def setup_logger(cfg, log_id):
     log_filename = f"{cfg['log_file']}_{log_id}.log"
     logger = logging.getLogger(f"relative_seconds_{log_id}")
-    logger.setLevel(logging.DEBUG)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False  # Prevent logs from being passed to ancestor loggers
 
     # Prevent duplicate handlers
     if not logger.handlers:
@@ -48,19 +49,13 @@ def setup_logger(cfg, log_id):
         fh.setLevel(logging.INFO)
         fh.setFormatter(formatter)
         logger.addHandler(fh)
-
-        # for log_id = 0, also log to console
-        # if log_id == 0 :
-        #     ch = logging.StreamHandler(sys.stdout)
-        #     ch.setLevel(logging.DEBUG)
-        #     ch.setFormatter(formatter)
-        #     logger.addHandler(ch)
     
     return logger
 
-def setup_main_logger(log_filename = "root.log"):
-    logger = logging.getLogger("root")
+def setup_main_logger(log_filename = "main.log"):
+    logger = logging.getLogger("main")
     logger.setLevel(logging.DEBUG)
+    logger.propagate = False  # Prevent logs from being passed to ancestor loggers
 
     if not logger.handlers:
         formatter = RelativeSecondsFormatter('[%(relative_seconds).2f] %(message)s')
@@ -92,46 +87,46 @@ def setup_stdout_logger():
 
 
 # Logging function for the root logger (Runs in a separate process)
-def log_listener(queue, log_filename = "root.log"):
-    """ Receives logs from child processes and writes to console + root.log """
-    logger = logging.getLogger("root")
-    logger.setLevel(logging.INFO)
-    formatter = RelativeSecondsFormatter('[%(relative_seconds).2f] %(message)s')
+# def log_listener(queue, log_filename = "root.log"):
+#     """ Receives logs from child processes and writes to console + root.log """
+#     logger = logging.getLogger("root")
+#     logger.setLevel(logging.INFO)
+#     formatter = RelativeSecondsFormatter('[%(relative_seconds).2f] %(message)s')
 
-    # File handler (writes to root.log)
-    file_handler = logging.FileHandler(log_filename)
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
+#     # File handler (writes to root.log)
+#     file_handler = logging.FileHandler(log_filename)
+#     file_handler.setFormatter(formatter)
+#     logger.addHandler(file_handler)
 
-    # Console handler (prints to standard output)
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(formatter)
-    logger.addHandler(console_handler)
+#     # Console handler (prints to standard output)
+#     console_handler = logging.StreamHandler(sys.stdout)
+#     console_handler.setFormatter(formatter)
+#     logger.addHandler(console_handler)
 
-    # Listen for logs from the queue
-    while True:
-        try:
-            record = queue.get()
-            if record is None:
-                break  # Stop when None is received
-            logger.handle(record)  # Process log record
-        except Exception as e:
-            print(f"Logging error: {e}", file=sys.stderr)
+#     # Listen for logs from the queue
+#     while True:
+#         try:
+#             record = queue.get()
+#             if record is None:
+#                 break  # Stop when None is received
+#             logger.handle(record)  # Process log record
+#         except Exception as e:
+#             print(f"Logging error: {e}", file=sys.stderr)
 
-# Setup a logger for child processes (Each process sends logs to the queue)
-def setup_child_logger(queue):
-    logger = logging.getLogger("root")
-    logger.setLevel(logging.INFO)
+# # Setup a logger for child processes (Each process sends logs to the queue)
+# def setup_child_logger(queue):
+#     logger = logging.getLogger("root")
+#     logger.setLevel(logging.INFO)
 
-    if not logger.handlers:
-        queue_handler = logging.handlers.QueueHandler(queue)  # Send logs to queue
-        logger.addHandler(queue_handler)
+#     if not logger.handlers:
+#         queue_handler = logging.handlers.QueueHandler(queue)  # Send logs to queue
+#         logger.addHandler(queue_handler)
 
-    return logger
+#     return logger
 
-def is_stdout_in_logger(logger):
-    for handler in logger.handlers:
-        # Check if the handler has a `stream` attribute and it's sys.stdout
-        if hasattr(handler, 'stream') and handler.stream == sys.stdout:
-            return True
-    return False
+# def is_stdout_in_logger(logger):
+#     for handler in logger.handlers:
+#         # Check if the handler has a `stream` attribute and it's sys.stdout
+#         if hasattr(handler, 'stream') and handler.stream == sys.stdout:
+#             return True
+#     return False

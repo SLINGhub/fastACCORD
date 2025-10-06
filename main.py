@@ -38,9 +38,7 @@ with open(args.config) as f:
     config = yaml.safe_load(f)
 
 cfg = {**DEFAULT_CONFIG, **config}
-lamb = tuple(float(item.strip()) for item in cfg["l1"][0].split(','))
 flt = torch.float64 if cfg["float64"] else torch.float32
-num_workers = int(cfg["total_device"])
 
 def partition_range(start, stop, num_partitions):
     """
@@ -61,59 +59,65 @@ def partition_range(start, stop, num_partitions):
     
     return partitions
 
-def run_process(queue, results_queue, semaphore, main_logger, row_id, lambs, parts):
-    with semaphore:
-        proc_id = queue.get()
-        # try:
-        device = torch.device(f"cuda:{proc_id}" if cfg["CUDA"] and torch.cuda.is_available() else "cpu")
-        X = torch.from_numpy(np.load(cfg["data_file"])).type(flt).to(device)
+parts = partition_range(int(cfg["row_min"]), int(cfg["row_max"]), int(cfg["row_divide"]))
+lambs = cfg["l1"]
 
+def run_process(rank, task_queue, results_queue):
+    device = torch.device(f"cuda:{rank}" if cfg["CUDA"] and torch.cuda.is_available() else "cpu")
+    main_logger = setup_main_logger(args.log)
+    logger = setup_logger(cfg, rank)
+    # try:
+    X = torch.from_numpy(np.load(cfg["data_file"])).type(flt).to(device)
+    while True:
+        task_id = task_queue.get()
+        if task_id is None:
+            break
+        
         omega_old = None
         if cfg["resume_from_whole"] is not None:
             whole_omega = sparse.load_npz(cfg["resume_from_whole"])
-            omega_old = torch.from_numpy((whole_omega[parts[row_id][0]:parts[row_id][1],:]).todense()).to(dtype = flt, device = device)
+            omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
         if cfg["resume"] is not None:
-            part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], lambs[0][0], lambs[0][1], row_id + cfg["label_start"]))
+            part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], lambs[0][0], lambs[0][1], task_id + cfg["label_start"]))
             omega_old = torch.from_numpy(part_omega.todense()).to(dtype = flt, device = device)
 
-        main_logger.info(f"Process {row_id} Start.")
+        main_logger.info(f"Task {task_id} Started [{rank}]")
         for lamb in lambs:
             lam = tuple(float(item.strip()) for item in lamb.split(','))
-            logger = setup_logger(cfg, proc_id)
-            omega_old, finished = accord_snh(X, lam, cfg, logger, part = parts[row_id], omega = omega_old, label = row_id + cfg["label_start"], device = device)
-            results_queue.put((row_id, finished, lam[0], lam[1]))
-        main_logger.info(f"Process {row_id} Complete.")
+            omega_old, finished = accord_snh(X, lam, cfg, logger, part = parts[task_id], omega = omega_old, label = task_id + cfg["label_start"], device = device)
+            results_queue.put((task_id, finished, lam[0], lam[1]))
+        main_logger.info(f"Task {task_id} Completed [{rank}]")
         # except Exception as ee:
-        #     main_logger.error(f"Process {row_id}: Error {ee} on {proc_id}")
-        #     results_queue.put((row_id, ee))
+        #     main_logger.error(f"Task {task_id}: Error {ee} on {task_id}")
+        #     results_queue.put((task_id, ee))
         # finally:
-        queue.put(proc_id)
 
 if __name__ == "__main__":
-    lambs = cfg["l1"]
     main_logger = setup_main_logger(args.log)
+    main_logger.info("Start Time: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+    num_workers = int(cfg["total_device"])
+    num_tasks = int(cfg["row_divide"])
 
     mp.set_start_method('spawn', force=True)
-    proc_queue = mp.Queue()
-    for i in range(num_workers):
-        proc_queue.put(i)
-    semaphore = mp.Semaphore(num_workers)
+    manager = mp.Manager()
+    task_queue = manager.Queue()
+    for i in range(num_tasks):
+        task_queue.put(i)
+    for _ in range(num_workers):
+        task_queue.put(None)
+    results_queue = manager.Queue()
 
-    # for lamb in lambs:
-    # lam = tuple(float(item.strip()) for item in lamb.split(','))
-    main_logger.info("Start Time: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    processes = []
-    results_queue = mp.Queue()
-    parts = partition_range(int(cfg["row_min"]), int(cfg["row_max"]), int(cfg["row_divide"]))
-    for i in range(cfg["row_divide"]):
-        p = mp.Process(target=run_process, args = (proc_queue, results_queue, semaphore, main_logger, i, lambs, parts))
+    workers = []
+    for rank in range(num_workers):
+        p = mp.Process(target=run_process, args = (rank, task_queue, results_queue))
         p.start()
-        processes.append(p)
+        workers.append(p)
 
-    for p in processes:
+    for p in workers:
         p.join()
 
-    main_logger.info("All processes completed.")
+    main_logger.info("All processes completed: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     results = []
     while not results_queue.empty():
         results.append(results_queue.get())
