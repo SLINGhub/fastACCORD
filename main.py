@@ -10,7 +10,8 @@ from src.logger import setup_logger, setup_main_logger
 #from src.util import scipy_csr_to_torch_coo
 
 DEFAULT_CONFIG={
-    "l1": [0.2, 0.2],
+    "l1": [(0.2, 0.2)],
+    "l1_offset": 0,
     "eps": 1e-7,
     "beta": 0.5,
     "sigma": 0.2,
@@ -45,7 +46,7 @@ def partition_range(start, stop, num_partitions):
     Partitions a range(start, stop) into num_partitions roughly equal parts.
     """
     if num_partitions <= 0:
-        return [(0,p)]
+        return [(0,None)]
     step = (stop - start) // num_partitions
     remainder = (stop - start) % num_partitions
     partitions = []
@@ -87,14 +88,14 @@ def run_process(rank, task_queue, results_queue):
                     whole_omega = sparse.load_npz(cfg["resume_from_whole"])
                     omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
                 if cfg["resume"] is not None:
-                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], round(lambs[0][0]*100), round(lambs[0][1]*100), task_id + cfg["label_start"]))
+                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], round(lam[0]*100), round(lam[1]*100), task_id + int(cfg["label_start"])))
                     omega_old = torch.from_numpy(part_omega.todense()).to(dtype = flt, device = device)
 
             lam = tuple(float(item.strip()) for item in lambs[lamb_no].split(','))
             # main_logger.info(f"Task {task_id}-{lamb_no} Started [{rank}]")
             logger.info("Task %d - row size: %d, starting from: %d" % (task_id, parts[task_id][1] - parts[task_id][0], parts[task_id][0]))
             # for lamb in lambs:
-            omega_old, finished = accord_snh(X, lam, cfg, logger, part = parts[task_id], omega = omega_old, label = task_id + cfg["label_start"], device = device)
+            _, finished = accord_snh(X, lam, cfg, logger, part = parts[task_id], omega = omega_old, label = task_id + cfg["label_start"], device = device)
             results_queue.put((task_id, lamb_no + 1, finished))
             main_logger.info(f"Task {task_id}-{lamb_no} Completed [{rank}]")
         except Exception as ee:
@@ -107,13 +108,13 @@ if __name__ == "__main__":
 
     num_workers = int(cfg["total_device"])
     num_rows = int(cfg["row_divide"])
-    total_tasks = num_rows * len(lambs)
+    total_tasks = num_rows * (len(lambs) - int(cfg["l1_offset"]))
 
     mp.set_start_method('spawn', force=True)
     manager = mp.Manager()
     task_queue = manager.Queue()
     for i in range(num_rows):
-        task_queue.put((i, 0))
+        task_queue.put((i, int(cfg["l1_offset"])))
     results_queue = manager.Queue()
 
     workers = []
