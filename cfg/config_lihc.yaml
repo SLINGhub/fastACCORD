@@ -1,0 +1,40 @@
+data_file: "data/LIHC.npy"
+out_file: "out/lihc"
+
+# intra-penalty, inter-penalty
+l1:
+  - 0.46, 0.46
+  - 0.43, 0.43
+  - 0.4, 0.4
+  - 0.37, 0.37
+  - 0.34, 0.34
+  - 0.31, 0.31
+  - 0.28, 0.28
+# l1_offset: 1
+rho: 0.3
+sigma: 0.2
+gamma: 0.6
+split:
+  - 309570
+  - 324911
+tau_init: 0.001
+eps: 1e-5
+
+max_round: 50
+max_outer: 2000
+max_inner: 10
+
+#cfg for big data
+row_min: 0
+row_max: 325322
+row_divide: 1200
+total_device: 4
+# label_start: 0
+
+log_file: log/lihc
+log_interval: 10
+
+# resume: "out/brca"
+# resume_from_whole: "results/omega-brca_46_46.npz"
+CUDA: True
+float64: False
