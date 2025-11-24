@@ -239,14 +239,17 @@ def newt_update(X, omega, d, lamb, ind, device):
     # Solve linear system Ax = b
     omega_solved = torch.linalg.solve(s_active, -torch.cat([ck.view(1), dk_active]))
     temp = torch.matmul(X[:, active_set], omega_solved[1:])
-    d_solved = - torch.matmul(X[:, inactive_set].T, X[:, ind].flatten() * omega_solved[0] + temp) / n
+    vec = X[:, ind].flatten() * omega_solved[0] + temp
+    #d_solved = - torch.matmul(X[:, inactive_set].T, X[:, ind].flatten() * omega_solved[0] + temp) / n
+    full_d_solved = - torch.matmul(X.T, vec) / n
 
     # Update search direction
     next_omega[active_set] = omega_solved[1:]
     next_omega[ind] = omega_solved[0]
     next_d[active_set] = dk_active
     next_d[ind] = bk * omega_solved[0] + ck
-    next_d[inactive_set] = d_solved
+    # next_d[inactive_set] = d_solved
+    next_d[inactive_set] = full_d_solved[inactive_set]
     
     return next_omega, next_d
 
@@ -333,7 +336,7 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
 
         # check if the progressing condition is made
         active_mask = F_new > (1 - 2 * sigma * rho_mk) * F_old
-    return F_new
+    return F_new, omega_next, d_next
 
 def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu'):
     """
@@ -389,14 +392,14 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
         newt_set = cur_ind[(torch.abs(omega[cur_ind] + d[cur_ind]) > lamb_mat[cur_ind]).sum(dim=1) <= n - 1]
         if newt_set.numel() > 0:
             logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=newt_set.numel()))
-        for k in range(cfg["max_outer"]): # Semi-newton update with backtracking
-            if newt_set.numel() > 0:
+        for k in range(cfg["max_inner"]): # Semi-newton update with backtracking
+            if newt_set.numel() == 0:
                 break
             for j in newt_set:
                 omega_next[j], d_next[j] = newt_update(X, omega[j], d[j], lamb_mat[j], j + d_off, device)
-            F_new = backtrack_line_search(omega[newt_set], d[newt_set], omega_next[newt_set], d_next[newt_set], lamb_mat[newt_set], newt_set + d_off, cfg)
-            omega, omega_next = omega_next, omega
-            d, d_next = d_next, d
+            F_new, omega_newt, d_newt = backtrack_line_search(omega[newt_set], d[newt_set], omega_next[newt_set], d_next[newt_set], lamb_mat[newt_set], newt_set + d_off, cfg)
+            omega[newt_set] = omega_newt
+            d[newt_set] = d_newt
             not_converged = F_new > eps
             converged[newt_set[~(not_converged)]] = True
             newt_set = newt_set[not_converged]
