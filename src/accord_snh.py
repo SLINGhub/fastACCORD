@@ -470,7 +470,7 @@ def accord_snh_deb(X, lambs, cfg, logger, part, omega, label = 0, device = 'cpu'
         omega[~converged], ended = accord_update(X, omega[~converged], all_ind[~converged] + d_off, lamb_mat[~converged], cfg, logger, device=device)
 
     logger.info("Saving Results")
-    sparse.save_npz("%s_%s_%s_%s" % (cfg["out_file"], round(lambs[0]*100), round(lambs[1]*100), label), sparse.csr_matrix(omega.cpu().numpy()))
+    sparse.save_npz("%s_deb_%s" % (cfg["out_file"], label), sparse.csr_matrix(omega.cpu().numpy()))
     logger.info("Saving Complete!")
 
     return omega, ended
