@@ -32,21 +32,10 @@ def T_lambda(omega, lamb):
     """
     return torch.sign(omega) * (omega.abs() - lamb).clamp(min=0)
 
-def theta(omega, d, lamb, diag_ind):
-    """
-    Compute objective function ||F||² for given row ind.
-    """
-    prox_log = (omega[diag_ind] - d[diag_ind] - torch.sqrt((omega[diag_ind] + d[diag_ind]) ** 2 + 4))/2
-    dd = omega - T_lambda(omega + d, lamb)
-    dd[diag_ind] = prox_log
-
-    #return (torch.square(dd).sum() + torch.square(X.T @ (X @ omega) / X.shape[0] + d).sum())/2
-    return (torch.square(dd).sum())/2
-
-
 def obj_F2(omega, d, lamb, diag_ind):
     """
     Compute objective function ||F||² per row for given row ind.
+    It is given that S omega + d = 0 at the solution.
     """
     ind = torch.arange(omega.shape[0], device=omega.device)
     prox_log = (omega[ind, diag_ind] - d[ind, diag_ind] - torch.sqrt((omega[ind, diag_ind] + d[ind, diag_ind]) ** 2 + 4))/2
@@ -253,63 +242,50 @@ def newt_update(X, omega, d, lamb, ind, device):
     
     return next_omega, next_d
 
-def global_seminewt(X, omega, d, lamb, ind, cfg, logger, device, verbose=False):
+def newt_update_deb(X, omega, d, active_set, ind, device):
     """
-    Semismooth newton algorithm using backtracking line search for global convergence
-    omega, d, lamb: partial matrices
-    ind: diagonal indices (vector)
+    Semismooth newton algorithm for single row update for devicing
     """
-    eps = float(cfg["eps"])
-    max_outer = int(cfg["max_outer"])
-    max_inner = int(cfg["max_inner"])
-    sigma = float(cfg["sigma"])
-    rho = float(cfg["rho"])
-    n, _ = X.shape
+    n, p = X.shape
+    #lamb = lamb_mat[ind, :]
+    next_omega = torch.zeros_like(d)
+    next_d = torch.zeros_like(d)
+    all_ind = torch.arange(p, device=device)
+    mask = torch.zeros(p, dtype=torch.bool, device=device)
+    mask[active_set] = False
+    mask[ind] = False
+
+    # Calcualte active set and inactive set
+    #active_set = torch.cat((pos_ind, neg_ind))
+    inactive_set = all_ind[mask]
+
+    omega_d = omega[ind] + d[ind]
+    zk = Z(omega_d) 
+    bk = -(zk + 1/2)/(zk - 1/2)
+    ck = (zk * omega_d + torch.sqrt(omega_d ** 2 + 4)/2)/(zk - 1/2)
+    #dk_active = torch.cat((lamb[pos_set], -lamb[neg_set]))
+
+    # generate submatrix s_active
+    indices = torch.cat((torch.tensor([ind], device=device), active_set))
+    s_active = X[:, indices].T @ X[:, indices] / n
+    s_active[0, 0] += bk.item()
+
+    # Solve linear system Ax = b
+    omega_solved = torch.linalg.solve(s_active, -torch.cat([ck.view(1), torch.zeros(len(active_set), device=device)]))
+    temp = torch.matmul(X[:, active_set], omega_solved[1:])
+    vec = X[:, ind].flatten() * omega_solved[0] + temp
+    #d_solved = - torch.matmul(X[:, inactive_set].T, X[:, ind].flatten() * omega_solved[0] + temp) / n
+    full_d_solved = - torch.matmul(X.T, vec) / n
+
+    # Update search direction
+    next_omega[active_set] = omega_solved[1:]
+    next_omega[ind] = omega_solved[0]
+    next_d[active_set] = 0.0
+    next_d[ind] = bk * omega_solved[0] + ck
+    # next_d[inactive_set] = d_solved
+    next_d[inactive_set] = full_d_solved[inactive_set]
     
-    for i in range(max_outer):
-        theta_k = theta(omega, d, lamb, ind)
-        # if i == 1:
-        #     print(theta_k)
-        if theta_k < eps :
-            # Update of each row is terminated 
-            return omega, d, True
-        else : 
-            # Semismooth algorithm
-            next_omega, next_d = newt_update(X, omega, d, lamb, ind, device)
-
-            # Compute search direction
-            v_omega = next_omega - omega
-            v_d = next_d - d
-
-            # Backtracking line search
-            rho_mk = 1.0
-            for j in range(max_inner):
-                theta_new = theta(omega + rho_mk * v_omega, d + rho_mk * v_d, lamb, ind)
-                if theta_new <= (1 - 2 * sigma * rho_mk) * theta_k:
-                    # Accept the update
-                    omega = omega + rho_mk * v_omega
-                    if verbose:
-                        nnz_per_row = torch.sum(torch.abs(omega) > eps).item()
-                        logger.info("Round {i:03d}.{j:02d}: rho = {rho:2.4f}, F2 = {F2:4.6f}, nnz/row = {nnz:4d}".format(i=ind, j=i, rho=rho_mk, F2=theta_new, nnz=nnz_per_row))
-                    d = d + rho_mk * v_d
-                    break
-                else:
-                    # Reduce step size
-                    rho_mk *= rho
-
-            # check if newton update is possible
-            pos_set = omega + d > lamb
-            pos_set[ind] = False
-            neg_set = omega + d < -lamb
-            neg_set[ind] = False
-
-            if pos_set.sum().item() + neg_set.sum().item() >= n:
-                # Too many active variables, cannot continue
-                return omega, d, False
-            
-    # If we reach here, we have exhausted the maximum number of updates
-    # logger.debug("Maximum inner iteration reached at: %d" % ind)
-    return omega, d, False
+    return next_omega, next_d
 
 def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
     """
@@ -370,6 +346,85 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
         omega = torch.zeros(b_size, p,dtype=flt).to(device)
         omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
 
+    d = -X.T[part[0]:part[1],:] @ X / n
+    converged = torch.zeros(b_size, dtype=torch.bool, device=device)
+
+    omega_next = omega.clone()
+    d_next = d.clone()
+
+    f2 = obj_F2(omega, d, lamb_mat, all_ind + d_off)
+
+    logger.info("Penalty lambda: (%.2f, %.2f)" % (lambs[0], lambs[1]))
+    # logger.info("Omega_nnz: %d" % torch.sum(omega != 0.0))
+    logger.info("Initial F2: {f2:6.4f}".format(f2=f2.sum().item()))
+    ended = True
+
+    # Iterate over each row in the partition
+    for i in range(cfg["max_round"]):
+        if torch.all(converged).item():
+            logger.info("All rows converged. Exiting.")
+            break
+        cur_ind = all_ind[~converged]
+        newt_set = cur_ind[(torch.abs(omega[cur_ind] + d[cur_ind]) > lamb_mat[cur_ind]).sum(dim=1) <= n - 1]
+        if newt_set.numel() > 0:
+            logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=newt_set.numel()))
+        for k in range(cfg["max_inner"]): # Semi-newton update with backtracking
+            if newt_set.numel() == 0:
+                break
+            for j in newt_set:
+                omega_next[j], d_next[j] = newt_update(X, omega[j], d[j], lamb_mat[j], j + d_off, device)
+            F_new, omega_newt, d_newt = backtrack_line_search(omega[newt_set], d[newt_set], omega_next[newt_set], d_next[newt_set], lamb_mat[newt_set], newt_set + d_off, cfg)
+            omega[newt_set] = omega_newt
+            d[newt_set] = d_newt
+            not_converged = F_new > eps
+            converged[newt_set[~(not_converged)]] = True
+            newt_set = newt_set[not_converged]
+        if (~converged).sum().item() > 0: # Proximal update for rows that did not converge
+            omega[all_ind[~converged], :], d[all_ind[~converged], :] = proxg_update(X, omega[all_ind[~converged], :], all_ind[~converged] + d_off, lamb_mat[all_ind[~converged]], cfg, logger, round = i, device = device)
+
+        f2 = obj_F2(omega[cur_ind], d[cur_ind], lamb_mat[cur_ind], cur_ind + d_off)
+        converged[cur_ind[f2 < eps]] = True
+        logger.info("{converged:d}/{all_ind:d} rows converged.".format(i=i, converged=converged.sum().item(), all_ind=b_size))
+    
+    if not torch.all(converged).item():
+        logger.info("Shifting to ACCORD-only phase.")
+        omega[~converged], ended = accord_update(X, omega[~converged], all_ind[~converged] + d_off, lamb_mat[~converged], cfg, logger, device=device)
+
+    logger.info("Saving Results")
+    sparse.save_npz("%s_%s_%s_%s" % (cfg["out_file"], round(lambs[0]*100), round(lambs[1]*100), label), sparse.csr_matrix(omega.cpu().numpy()))
+    logger.info("Saving Complete!")
+
+    return omega, ended
+
+def accord_snh_deb(X, lambs, cfg, logger, part, omega, label = 0, device = 'cpu'):
+    """
+    Apply semismooth Newton method for solving the accord problem on a partition of the data for debiasing.
+    """
+    flt = torch.float64 if cfg["float64"] else torch.float32
+    eps = float(cfg["eps"])
+
+    n, p = X.shape
+    try:
+        split = torch.tensor([0] + cfg["split"] + [p])
+    except KeyError:
+        split = torch.tensor([0, p])
+    # compute for all entries in default
+    d_off = 0
+    b_size = p
+
+    if part[1] > 0: 
+        b_size = part[1] - part[0]
+        d_off = part[0]
+        if d_off + b_size > p:
+            b_size = p - d_off
+
+    lamb_mat = torch.where(torch.abs(omega) > eps, lambs[1], lambs[0]).to(dtype=flt, device=device)
+    lamb_mat.diagonal(d_off).copy_(0.0)
+    all_ind = torch.arange(b_size, device=device)
+    # cur_ind = torch.arange(b_size, device=device)
+    # diag_ind = all_ind + d_off  # Adjust indices for the partition
+
+    # Initialize d
     d = -X.T[part[0]:part[1],:] @ X / n
     converged = torch.zeros(b_size, dtype=torch.bool, device=device)
 
