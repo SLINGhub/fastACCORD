@@ -7,7 +7,7 @@ from datetime import datetime
 
 from src.accord_snh import accord_snh
 from src.logger import setup_logger, setup_main_logger
-#from src.util import scipy_csr_to_torch_coo
+from src.utils import partition_range
 
 DEFAULT_CONFIG={
     "l1": [(0.2, 0.2)],
@@ -40,25 +40,6 @@ with open(args.config) as f:
 
 cfg = {**DEFAULT_CONFIG, **config}
 flt = torch.float64 if cfg["float64"] else torch.float32
-
-def partition_range(start, stop, num_partitions):
-    """
-    Partitions a range(start, stop) into num_partitions roughly equal parts.
-    """
-    if num_partitions <= 0:
-        return [(0,None)]
-    step = (stop - start) // num_partitions
-    remainder = (stop - start) % num_partitions
-    partitions = []
-    current = start
-    
-    for i in range(num_partitions):
-        extra = 1 if i < remainder else 0  # Distribute remainder across the first few partitions
-        next_value = current + step + extra
-        partitions.append((current, next_value))
-        current = next_value
-    
-    return partitions
 
 parts = partition_range(int(cfg["row_min"]), int(cfg["row_max"]), int(cfg["row_divide"]))
 lambs = cfg["l1"]

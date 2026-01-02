@@ -7,7 +7,7 @@ from datetime import datetime
 
 from src.accord_snh import accord_snh_deb
 from src.logger import setup_logger, setup_main_logger
-#from src.util import scipy_csr_to_torch_coo
+from src.utils import partition_range
 
 DEFAULT_CONFIG={
     "l1": [(10.0, 0.01)],
@@ -41,25 +41,6 @@ with open(args.config) as f:
 cfg = {**DEFAULT_CONFIG, **config}
 flt = torch.float64 if cfg["float64"] else torch.float32
 
-def partition_range(start, stop, num_partitions):
-    """
-    Partitions a range(start, stop) into num_partitions roughly equal parts.
-    """
-    if num_partitions <= 0:
-        return [(0,None)]
-    step = (stop - start) // num_partitions
-    remainder = (stop - start) % num_partitions
-    partitions = []
-    current = start
-    
-    for i in range(num_partitions):
-        extra = 1 if i < remainder else 0  # Distribute remainder across the first few partitions
-        next_value = current + step + extra
-        partitions.append((current, next_value))
-        current = next_value
-    
-    return partitions
-
 parts = partition_range(int(cfg["row_min"]), int(cfg["row_max"]), int(cfg["row_divide"]))
 lambs = cfg["l1"]
 
@@ -74,24 +55,9 @@ def run_process(rank, task_queue, results_queue):
             if task_id is None:
                 break
 
-            omega_old = None
-            if lamb_no > 0:
-                try:
-                    lam = tuple(float(item.strip()) for item in lambs[lamb_no - 1].split(','))
-                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["out_file"], round(lam[0]*100), round(lam[1]*100), task_id + cfg["label_start"]))
-                    omega_old = torch.from_numpy(part_omega.todense()).to(dtype = flt, device = device)
-                except FileNotFoundError:
-                    main_logger.error(f"Task {task_id}-{lamb_no}: previous omega does not exist.")
-                    omega_old = None
-            else: # load cfg for first lambda
-                if cfg["resume_from_whole"] is not None:
-                    whole_omega = sparse.load_npz(cfg["resume_from_whole"])
-                    omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
-                if cfg["resume"] is not None:
-                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["resume"], round(lam[0]*100), round(lam[1]*100), task_id + int(cfg["label_start"])))
-                    omega_old = torch.from_numpy(part_omega.todense()).to(dtype = flt, device = device)
-
-            lam = tuple(float(item.strip()) for item in lambs[lamb_no].split(','))
+            whole_omega = sparse.load_npz(cfg["resume_from_whole"])
+            omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
+            lam = lambs[lamb_no]
             # main_logger.info(f"Task {task_id}-{lamb_no} Started [{rank}]")
             logger.info("Task %d - row size: %d, starting from: %d" % (task_id, parts[task_id][1] - parts[task_id][0], parts[task_id][0]))
             # for lamb in lambs:
