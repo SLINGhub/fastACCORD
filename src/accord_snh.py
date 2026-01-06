@@ -349,7 +349,7 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
         omega = torch.zeros(b_size, p,dtype=flt).to(device)
         omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
 
-    d = -X.T[part[0]:part[1],:] @ X / n
+    d = - (omega @ X.T) @ X / n
     converged = torch.zeros(b_size, dtype=torch.bool, device=device)
 
     omega_next = omega.clone()
