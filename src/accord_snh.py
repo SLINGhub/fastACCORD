@@ -2,6 +2,7 @@ import numpy as np
 from scipy import sparse
 import torch
 import torch.multiprocessing as mp
+import time
 
 # from .util import *
 #from .algorithms import *
@@ -317,8 +318,11 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
         F_new[active_mask] = obj_F2(omega_next[active_mask], d_next[active_mask], lamb[active_mask], diag_ind[active_mask])
 
         # check if the progressing condition is made
-        active_mask[active_mask] = F_new[active_mask] > (1 - 2 * sigma * rho_mk) * F_old[active_mask]
-    return F_new, torch.where(active_mask.unsqueeze(-1), omega, omega_next), torch.where(active_mask.unsqueeze(-1), d, d_next), active_mask
+        still_active = F_new[active_mask] > (1 - 2 * sigma * rho_mk) * F_old[active_mask]
+        active_indices = torch.nonzero(active_mask).squeeze()
+        active_mask[active_indices] = still_active
+
+    return F_new, torch.where(active_mask.unsqueeze(-1), omega, omega_next), torch.where(active_mask.unsqueeze(-1), d, d_next), ~active_mask
 
 def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu'):
     """
@@ -353,12 +357,12 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
         omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
 
     d = - (omega @ X.T) @ X / n
-    converged = torch.zeros(b_size, dtype=torch.bool, device=device)
 
     omega_next = omega.clone()
     d_next = d.clone()
 
     f2 = obj_F2(omega, d, lamb_mat, all_ind + d_off)
+    converged = f2 < eps
 
     logger.info("Penalty lambda: (%.2f, %.2f)" % (lambs[0], lambs[1]))
     # logger.info("Omega_nnz: %d" % torch.sum(omega != 0.0))
@@ -383,13 +387,14 @@ def accord_snh(X, lambs, cfg, logger, part, omega=None, label = 0, device = 'cpu
                 newt_set = newt_set[sucess_flags]
                 if len(newt_set) == 0:
                     break
-                omega[newt_set] = omega_newt
-                d[newt_set] = d_newt
-                not_converged = F_new > eps
+                omega[newt_set] = omega_newt[sucess_flags]
+                d[newt_set] = d_newt[sucess_flags]
+                not_converged = F_new[sucess_flags] > eps
                 converged[newt_set[~(not_converged)]] = True
                 newt_set = newt_set[not_converged]
         if (~converged).sum().item() > 0: # Proximal update for rows that did not converge
             omega[all_ind[~converged], :], d[all_ind[~converged], :] = proxg_update(X, omega[all_ind[~converged], :], all_ind[~converged] + d_off, lamb_mat[all_ind[~converged]], cfg, logger, round = i, device = device)
+
 
         f2 = obj_F2(omega[cur_ind], d[cur_ind], lamb_mat[cur_ind], cur_ind + d_off)
         converged[cur_ind[f2 < eps]] = True
@@ -441,6 +446,7 @@ def accord_snh_deb(X, lambs, cfg, logger, part, omega, label = 0, device = 'cpu'
     d_next = d.clone()
 
     f2 = obj_F2(omega, d, lamb_mat, all_ind + d_off)
+    converged = f2 < eps
 
     logger.info("Penalty lambda: (%.2f, %.2f)" % (lambs[0], lambs[1]))
     # logger.info("Omega_nnz: %d" % torch.sum(omega != 0.0))
@@ -454,19 +460,22 @@ def accord_snh_deb(X, lambs, cfg, logger, part, omega, label = 0, device = 'cpu'
             break
         cur_ind = all_ind[~converged]
         newt_set = cur_ind[(torch.abs(omega[cur_ind] + d[cur_ind]) > lamb_mat[cur_ind]).sum(dim=1) <= n - 1]
-        if newt_set.numel() > 0:
-            logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=newt_set.numel()))
-        for k in range(cfg["max_inner"]): # Semi-newton update with backtracking
-            if newt_set.numel() == 0:
-                break
-            for j in newt_set:
-                omega_next[j], d_next[j] = newt_update(X, omega[j], d[j], lamb_mat[j], j + d_off, device)
-            F_new, omega_newt, d_newt = backtrack_line_search(omega[newt_set], d[newt_set], omega_next[newt_set], d_next[newt_set], lamb_mat[newt_set], newt_set + d_off, cfg)
-            omega[newt_set] = omega_newt
-            d[newt_set] = d_newt
-            not_converged = F_new > eps
-            converged[newt_set[~(not_converged)]] = True
-            newt_set = newt_set[not_converged]
+        if len(newt_set) > 0:
+            logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=len(newt_set)))
+            for k in range(cfg["max_inner"]): # Semi-newton update with backtracking
+                sucess_flags = torch.zeros_like(newt_set, dtype=torch.bool, device=device)
+                for j in range(len(newt_set)):
+                    omega_next[newt_set[j]], d_next[newt_set[j]], sucess_flags[j] = newt_update(X, omega[newt_set[j]], d[newt_set[j]], lamb_mat[newt_set[j]], newt_set[j] + d_off, device)
+                newt_set = newt_set[sucess_flags]
+                F_new, omega_newt, d_newt, sucess_flags = backtrack_line_search(omega[newt_set], d[newt_set], omega_next[newt_set], d_next[newt_set], lamb_mat[newt_set], newt_set + d_off, cfg)
+                newt_set = newt_set[sucess_flags]
+                if len(newt_set) == 0:
+                    break
+                omega[newt_set] = omega_newt[sucess_flags]
+                d[newt_set] = d_newt[sucess_flags]
+                not_converged = F_new[sucess_flags] > eps
+                converged[newt_set[~(not_converged)]] = True
+                newt_set = newt_set[not_converged]
         if (~converged).sum().item() > 0: # Proximal update for rows that did not converge
             omega[all_ind[~converged], :], d[all_ind[~converged], :] = proxg_update(X, omega[all_ind[~converged], :], all_ind[~converged] + d_off, lamb_mat[all_ind[~converged]], cfg, logger, round = i, device = device)
 
