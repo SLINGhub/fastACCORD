@@ -145,7 +145,7 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
         logger.info("F2: {f2:6.4f}".format(f2=f2.sum().item()))
 
     logger.info("Saving Results")
-    sparse.save_npz("%s_%s_deb_%s" % (cfg["out_file"], lamb, label), sparse.csr_matrix(omega.cpu().numpy()))
+    sparse.save_npz("%s_%s_deb_%s" % (cfg["out_file"], - round(np.log10(lamb) * 10), label), sparse.csr_matrix(omega.cpu().numpy()))
     logger.info("Saving Complete!")
 
     return omega, ended
