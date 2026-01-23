@@ -10,16 +10,16 @@ def T_lambda(omega, lamb):
     """
     return torch.sign(omega) * (omega.abs() - lamb).clamp(min=0)
 
-def obj_F2(omega, d, diag_ind, l1, l2 = 0.0):
+def obj_F2(omega, d, diag_ind, l1):
     """
     Compute objective function ||F||² per row for given row ind.
-    S @ omega + d is assumed to be 0, since it is constantly 0 throughout the seminewton update
-    when d = - S @ omega from the start.
+    (S + l2 I) @ omega + d is assumed to be 0, since it is constantly 0 throughout the seminewton update
+    when d = - (S + l2 I) @ omega from the start.
     """
     ind = torch.arange(omega.shape[0], device=omega.device)
     prox_log = (omega[ind, diag_ind] - d[ind, diag_ind] - torch.sqrt((omega[ind, diag_ind] + d[ind, diag_ind]) ** 2 + 4))/2
 
-    dd = omega - T_lambda(omega + d, l1)/(1 + l2)
+    dd = omega - T_lambda(omega + d, l1)
     dd[ind, diag_ind] = prox_log
 
     return torch.square(dd).sum(dim = 1)/2
@@ -51,11 +51,11 @@ def proxg_update(X, omega, diag_ind, lamb_tup, cfg, logger, round = 0, device='c
 
     omega_old = omega.clone() # Clone the initial matrix
     Y = omega_old @ X.T
-    grad = (Y @ X)/n
+    grad = (Y @ X)/n + l2 * omega_old
 
     # Calculate the initial value of the objective function
-    org_F_square = obj_F2(omega, - grad, diag_ind, l1, l2).sum().item()
-    g_old = 0.5 * torch.norm(Y, p='fro')**2 / n
+    org_F_square = obj_F2(omega, - grad, diag_ind, l1).sum().item()
+    g_old = 0.5 * (torch.norm(Y, p='fro')**2 / n + l2 * torch.norm(omega_old, p='fro')**2)
 
     for i in range(max_outer):
         #f_old = g_old - torch.log(omega_old[nrow,diag_ind]).sum() + torch.sum(lamb_mat * torch.abs(omega_old))
@@ -73,7 +73,7 @@ def proxg_update(X, omega, diag_ind, lamb_tup, cfg, logger, round = 0, device='c
     
             # Calculate the new objective function value
             Y = omega @ X.T
-            g_new = 0.5 * torch.norm(Y, p="fro")**2 / n
+            g_new = 0.5 * (torch.norm(Y, p='fro')**2 / n + l2 * torch.norm(omega, p='fro')**2)
 
             # Check convergence condition
             D = omega - omega_old
@@ -82,20 +82,20 @@ def proxg_update(X, omega, diag_ind, lamb_tup, cfg, logger, round = 0, device='c
             if g_new < Q:
                 break
             tau *= rho # Reduce the step size
-        grad = (Y @ X)/n 
+        grad = (Y @ X)/n + l2 * omega
         g_new = g_old
-        new_F_square = obj_F2(omega, - grad, diag_ind, l1, l2).sum().item()
+        new_F_square = obj_F2(omega, - grad, diag_ind, l1).sum().item()
 
         if gamma * org_F_square > new_F_square: # change to cfg
-            f_new = g_new -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega)) + (l2 / 2) * torch.norm(omega, p='fro')**2
+            f_new = g_new -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega))
             nnz_per_row = torch.sum(torch.abs(omega) > eps).item()/omega.shape[0]
             logger.info("({i:3d}) Prox round {j:02d}: F2 = {F2:10.4f}, tau = {tau:10.4f}, f = {f:10.4f}, nnz/row = {nnz:6.2f}".format(i=round, j=i, tau=tau, F2=new_F_square, f = f_new, nnz=nnz_per_row))
             break
         if i % log_interval == 0:
-            f_new = g_new -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega)) + (l2 / 2) * torch.norm(omega, p='fro')**2
+            f_new = g_new -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega))
             nnz_per_row = torch.sum(torch.abs(omega) > eps).item()/omega.shape[0]
             logger.info("({i:3d}) Prox round {j:02d}: F2 = {F2:10.4f}, tau = {tau:10.4f}, f = {f:10.4f}, nnz/row = {nnz:6.2f}".format(i=round, j=i, tau=tau, F2=new_F_square, f = f_new, nnz=nnz_per_row))
-        g_old = 0.5 * torch.norm(Y, p='fro')**2 / n
+        g_old = 0.5 * (torch.norm(Y, p='fro')**2 / n + l2 * torch.norm(omega, p='fro')**2)
         omega_old, omega = omega, omega_old 
     
     # grad_d = grad[nrow, diag_ind]
@@ -120,7 +120,7 @@ def accord_update(X, omega, diag_ind, lamb_tup, cfg, logger, device='cpu'):
 
     omega_old = omega.clone() # Clone the initial matrix
     Y = omega_old @ X.T
-    g_old = 0.5 * torch.norm(Y, p='fro')**2 / n
+    g_old = 0.5 * (torch.norm(Y, p='fro')**2 / n + l2 * torch.norm(omega_old, p='fro')**2)
     f_old = float('inf')
 
     # Calculate the initial value of the objective function
@@ -129,7 +129,7 @@ def accord_update(X, omega, diag_ind, lamb_tup, cfg, logger, device='cpu'):
     for i in range(max_outer):
         #f_old = g_old - torch.log(omega_old[nrow,diag_ind]).sum() + torch.sum(lamb_mat * torch.abs(omega_old))
         tau = tau_init # Initialize step size
-        grad = (Y @ X)/n
+        grad = (Y @ X)/n + l2 * omega_old
         for j in range(max_inner):
             # Forward step: Update the matrix o_tilde
             o_tilde = omega_old - tau * grad
@@ -138,12 +138,12 @@ def accord_update(X, omega, diag_ind, lamb_tup, cfg, logger, device='cpu'):
             omega_d = o_tilde[nrow, diag_ind] 
             omega_d = (omega_d + torch.sqrt(omega_d ** 2 + 4.0 * tau)) * 0.5 
             
-            omega = T_lambda(o_tilde, l1 * tau)/(1 + l2 * tau)
+            omega = T_lambda(o_tilde, l1 * tau)
             omega[nrow, diag_ind] = omega_d # Update diagonal elements
     
             # Calculate the new objective function value
             Y = omega @ X.T
-            g_new = 0.5 * torch.norm(Y, p="fro")**2 / n
+            g_new = 0.5 * (torch.norm(Y, p="fro")**2 / n + l2 * torch.norm(omega, p='fro')**2)
 
             # Check convergence condition
             D = omega - omega_old
@@ -152,10 +152,10 @@ def accord_update(X, omega, diag_ind, lamb_tup, cfg, logger, device='cpu'):
             if g_new < Q:
                 break
             tau *= beta # Reduce the step size
-        grad = (Y @ X)/n 
-        g_old = 0.5 * torch.norm(Y, p='fro')**2 / n
+        grad = (Y @ X)/n + l2 * omega
+        g_old = 0.5 * (torch.norm(Y, p='fro')**2 / n + l2 * torch.norm(omega, p='fro')**2)
         if i % log_interval == 0:
-            f_new = g_old -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega)) + (l2 / 2) * torch.norm(omega, p='fro')**2
+            f_new = g_old -torch.log(omega_d).sum() + torch.sum(l1 * torch.abs(omega))
             logger.info("Round {i:02d}.{j}: tau = {tau:10.4f}, f={f:10.4f}, g = {g_new:10.4f}, Q = {Q:10.4f}, nnz/row = {nnz:6.2f}".format(i=i, j=j, tau=tau, f=f_new, g_new=g_new, Q=Q, nnz=torch.sum(torch.abs(omega) > eps).item()/omega.shape[0]))
             if ((f_old - f_new)/torch.abs(f_new)).item() <= eps:
                 return omega, True
@@ -196,7 +196,7 @@ def newt_update(X, omega, d, lamb_tup, ind, device):
     indices = torch.cat((torch.tensor([ind], device=device), active_set))
     s_active = X[:, indices].T @ X[:, indices] / n
     s_active.diagonal().add_(l2)
-    s_active[0, 0] += bk - l2
+    s_active[0, 0] += bk
 
     # Solve linear system Ax = b
     # omega_solved = torch.linalg.solve(s_active, -torch.cat([ck.view(1), dk_active]))
@@ -210,7 +210,7 @@ def newt_update(X, omega, d, lamb_tup, ind, device):
     # Update search direction
     next_omega[active_set] = omega_solved[1:]
     next_omega[ind] = omega_solved[0]
-    next_d[active_set] = dk_active + l2 * omega_solved[1:]
+    next_d[active_set] = dk_active
     next_d[ind] = bk * omega_solved[0] + ck
     # next_d[inactive_set] = d_solved
     next_d[inactive_set] = full_d_solved[inactive_set]
@@ -228,8 +228,8 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb_tup, diag_ind, cfg)
     rho_mk = 1.0
     l1, l2 = lamb_tup
 
-    F_old = obj_F2(omega, d, diag_ind, l1, l2)
-    F_new = obj_F2(omega_next, d_next, diag_ind, l1, l2)
+    F_old = obj_F2(omega, d, diag_ind, l1)
+    F_new = obj_F2(omega_next, d_next, diag_ind, l1)
 
     active_mask = F_new > (1 - 2 * sigma * rho_mk) * F_old
     for j in range(max_inner):
@@ -239,7 +239,7 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb_tup, diag_ind, cfg)
         rho_mk *= rho
         omega_next[active_mask] =  (1 - rho) * omega[active_mask] + rho * omega_next[active_mask]
         d_next[active_mask] = (1 - rho) * d[active_mask] + rho * d_next[active_mask]
-        F_new[active_mask] = obj_F2(omega_next[active_mask], d_next[active_mask], diag_ind[active_mask], l1, l2)
+        F_new[active_mask] = obj_F2(omega_next[active_mask], d_next[active_mask], diag_ind[active_mask], l1)
 
         # check if the progressing condition is made
         still_active = F_new[active_mask] > (1 - 2 * sigma * rho_mk) * F_old[active_mask]
@@ -279,12 +279,12 @@ def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, label = 0, device = '
         omega = torch.zeros(b_size, p,dtype=flt).to(device)
         omega.diagonal(d_off).copy_(torch.ones(b_size, dtype=flt, device = device))
 
-    d = - (omega @ X.T) @ X / n
+    d = - (omega @ X.T) @ X / n - l2 * omega
 
     omega_next = omega.clone()
     d_next = d.clone()
 
-    f2 = obj_F2(omega, d, all_ind + d_off, l1, l2)
+    f2 = obj_F2(omega, d, all_ind + d_off, l1)
     converged = f2 < eps
 
     logger.info("Penalty lambda: (%.2f, %.4f)" % (l1, l2))
@@ -319,7 +319,7 @@ def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, label = 0, device = '
             omega[all_ind[~converged], :], d[all_ind[~converged], :] = proxg_update(X, omega[all_ind[~converged], :], all_ind[~converged] + d_off, lamb_tup, cfg, logger, round = i, device = device)
 
 
-        f2 = obj_F2(omega[cur_ind], d[cur_ind], cur_ind + d_off, l1, l2)
+        f2 = obj_F2(omega[cur_ind], d[cur_ind], cur_ind + d_off, l1)
         converged[cur_ind[f2 < eps]] = True
         logger.info("({i:3d}) Round F2: {f2:6.4f}".format(i=i, f2=f2.sum().item()))
         logger.info("{converged:d}/{all_ind:d} rows converged.".format(i=i, converged=converged.sum().item(), all_ind=b_size))
