@@ -15,6 +15,11 @@ def torch_coo_to_scipy_csr(coo):
 def non_negative(x):
     return x if x >= 0 else 0
 
+def l2_label(l2, tol=1e-7):
+    if np.isclose(l2, 0.0, atol=tol):
+        return 0
+    return int(round(-np.log10(l2) * 10))
+
 def lambda_mat(split, parts, lambs = (0.1, 0.1), flt = torch.float64, device = torch.device('cpu')):
     """
     Generate block lambda matrix based on the provided variable split and partitions.

@@ -3,6 +3,7 @@ from scipy import sparse
 import torch
 import torch.multiprocessing as mp
 import time
+from .utils import l2_label
 
 def T_lambda(omega, lamb):
     """
@@ -329,7 +330,7 @@ def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, label = 0, device = '
         omega[~converged], ended = accord_update(X, omega[~converged], all_ind[~converged] + d_off, lamb_tup, cfg, logger, device=device)
 
     logger.info("Saving Results")
-    sparse.save_npz("%s_%s_%s_%s" % (cfg["out_file"], round(l1*100), - round(np.log10(l2) * 10), label), sparse.csr_matrix(omega.cpu().numpy()))
+    sparse.save_npz("%s_%s_%s_%s" % (cfg["out_file"], round(l1*100), l2_label(l2), label), sparse.csr_matrix(omega.cpu().numpy()))
     logger.info("Saving Complete!")
 
     return omega, ended

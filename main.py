@@ -7,7 +7,7 @@ from datetime import datetime
 
 from src.accord_snh import accord_snh
 from src.logger import setup_logger, setup_main_logger
-from src.utils import partition_range
+from src.utils import partition_range, l2_label
 
 DEFAULT_CONFIG={
     "l1": [(0.2, 0.01)],
@@ -60,7 +60,7 @@ def run_process(rank, task_queue, results_queue):
             if lamb_no > 0:
                 try:
                     lam = tuple(float(item.strip()) for item in lambs[lamb_no - 1].split(','))
-                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["out_file"], round(lam[0]*100), - round(np.log10(lam[1]) * 10), task_id + cfg["label_start"]))
+                    part_omega = sparse.load_npz("%s_%s_%s_%s.npz" % (cfg["out_file"], round(lam[0]*100), l2_label(lam[1]), task_id + cfg["label_start"]))
                     omega_old = torch.from_numpy(part_omega.todense()).to(dtype = flt, device = device)
                 except FileNotFoundError:
                     main_logger.error(f"Task {task_id}-{lamb_no}: previous omega does not exist.")
