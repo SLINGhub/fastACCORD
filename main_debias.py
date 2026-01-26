@@ -5,7 +5,7 @@ import torch.multiprocessing as mp
 import argparse, yaml
 from datetime import datetime
 
-from src.accord_snh import accord_snh_deb
+from src.accord_snh_deb import accord_snh_deb
 from src.logger import setup_logger, setup_main_logger
 from src.utils import partition_range
 
