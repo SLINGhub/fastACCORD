@@ -9,16 +9,16 @@ import torch.multiprocessing as mp
 def non_negative(x):
     return x if x >= 0 else 0
 
-def obj_F2(omega, d, lamb, diag_ind):
+def obj_F2(omega, d, diag_ind, eps = 1e-5):
     """
     Compute objective function ||F||² per row for given row ind.
-    S @ omega + d is assumed to be 0, since it is constantly 0 throughout the seminewton update
-    when d = - S @ omega from the start.
+    (S + l2 I) @ omega + d is assumed to be 0, since it is constantly 0 throughout the seminewton update
+    when d = - (S + l2 I) @ omega from the start.
     """
     ind = torch.arange(omega.shape[0], device=omega.device)
     prox_log = (omega[ind, diag_ind] - d[ind, diag_ind] - torch.sqrt((omega[ind, diag_ind] + d[ind, diag_ind]) ** 2 + 4))/2
 
-    dd = torch.where(torch.abs(omega) > 1e-7, (lamb * omega - d)/(1+lamb), 0.0)
+    dd = torch.where(torch.abs(omega) > eps, -d, 0.0)
     dd[ind, diag_ind] = prox_log
 
     return torch.square(dd).sum(dim = 1)/2
@@ -32,7 +32,7 @@ def newt_update(X, omega, d, lamb, ind):
     """
     n, p = X.shape
     next_omega = torch.zeros_like(d)
-    next_d = torch.zeros_like(d)
+    # next_d = torch.zeros_like(d)
 
     omega_d = omega[ind] + d[ind]
     zk = Z(omega_d) 
@@ -44,17 +44,17 @@ def newt_update(X, omega, d, lamb, ind):
     # generate submatrix s_active
     s_active = X.T @ X / n
     s_active.diagonal().add_(lamb)
-    s_active[ind, ind] += bk - lamb
+    s_active[ind, ind] += bk
 
     # Solve linear system Ax = b
     # omega_solved = torch.linalg.solve(s_active, -torch.cat([ck.view(1), dk_active]))
     L, _ = torch.linalg.cholesky_ex(s_active, check_errors=False)
     # diag_L = torch.diagonal(L)
     next_omega = torch.cholesky_solve(dk_active.unsqueeze(1), L).squeeze(1)
-    next_d = lamb * next_omega
-    next_d[ind] = bk * next_omega[ind] + ck
+    # next_d = lamb * next_omega
+    # next_d[ind] = bk * next_omega[ind] + ck
     
-    return next_omega, next_d
+    return next_omega, bk * next_omega[ind] + ck
 
 def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
     """
@@ -64,10 +64,11 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
     max_inner = int(cfg["max_inner"])
     sigma = float(cfg["sigma"])
     rho = float(cfg["rho"])
+    eps = float(cfg["eps"])
     rho_mk = 1.0
 
-    F_old = obj_F2(omega, d, lamb, diag_ind)
-    F_new = obj_F2(omega_next, d_next, lamb, diag_ind)
+    F_old = obj_F2(omega, d, diag_ind, eps)
+    F_new = obj_F2(omega_next, d_next, diag_ind, eps)
 
     active_mask = F_new > (1 - 2 * sigma * rho_mk) * F_old
     for j in range(max_inner):
@@ -109,7 +110,7 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
     omega = torch.where(active, omega, 0.0)
     omega_next = omega.clone()
 
-    d = - (omega @ X.T) @ X / n
+    d = - (omega @ X.T) @ X / n - lamb * omega
     converged = torch.zeros(b_size, dtype=torch.bool, device=device)
 
     d_next = d.clone()
@@ -131,7 +132,10 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
         logger.info("({i:3d}) {row:d} rows for Newton update".format(i=i, row=torch.sum(~converged)))
         for j in cur_ind:
             active_set = torch.arange(p, device=device)[active[j]]
-            omega_next[j, active_set], d_next[j, active_set] = newt_update(X[:,active_set], omega[j,active_set], d[j,active_set], lamb, torch.where(active_set == j + d_off)[0])
+            omega_next[j, active_set], d_ind = newt_update(X[:,active_set], omega[j,active_set], d[j,active_set], lamb, torch.where(active_set == j + d_off)[0])
+            d_next[j] = - (omega_next[j] @ X.T) @ X / n
+            d_next[j, active_set] = 0.0
+            d_next[j, j + d_off] = d_ind
         F_new, omega_newt, d_newt, sucess_flags = backtrack_line_search(omega[cur_ind], d[cur_ind], omega_next[cur_ind], d_next[cur_ind], lamb, cur_ind + d_off, cfg)
         omega[cur_ind] = omega_newt
         d[cur_ind] = d_newt

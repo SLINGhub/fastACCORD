@@ -69,7 +69,7 @@ def proxg_update(X, omega, diag_ind, lamb_tup, cfg, logger, round = 0, device='c
             omega_d = o_tilde[nrow, diag_ind] 
             omega_d = (omega_d + torch.sqrt(omega_d ** 2 + 4.0 * tau)) * 0.5 
             
-            omega = T_lambda(o_tilde, l1 * tau)/(1 + l2 * tau)
+            omega = T_lambda(o_tilde, l1 * tau)
             omega[nrow, diag_ind] = omega_d # Update diagonal elements
     
             # Calculate the new objective function value
