@@ -78,7 +78,7 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
         rho_mk *= rho
         omega_next[active_mask] =  (1 - rho) * omega[active_mask] + rho * omega_next[active_mask]
         d_next[active_mask] = (1 - rho) * d[active_mask] + rho * d_next[active_mask]
-        F_new[active_mask] = obj_F2(omega_next[active_mask], d_next[active_mask], lamb, diag_ind[active_mask])
+        F_new[active_mask] = obj_F2(omega_next[active_mask], d_next[active_mask], diag_ind[active_mask], eps)
 
         # check if the progressing condition is made
         still_active = F_new[active_mask] > (1 - 2 * sigma * rho_mk) * F_old[active_mask]
@@ -115,7 +115,7 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
 
     d_next = d.clone()
 
-    f2 = obj_F2(omega, d, lamb, all_ind + d_off)
+    f2 = obj_F2(omega, d, all_ind + d_off, eps)
 
     logger.info("Penalty lambda: %.2f" % lamb)
     # logger.info("Omega_nnz: %d" % torch.sum(omega != 0.0))
@@ -145,7 +145,7 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
         cur_ind = cur_ind[not_converged]
 
         logger.info("{converged:d}/{all_ind:d} rows converged.".format(i=i, converged=converged.sum().item(), all_ind=b_size))
-        f2 = obj_F2(omega[cur_ind], d[cur_ind], lamb, cur_ind + d_off)
+        f2 = obj_F2(omega[cur_ind], d[cur_ind], cur_ind + d_off, eps)
         logger.info("F2: {f2:6.4f}".format(f2=f2.sum().item()))
 
     logger.info("Saving Results")
