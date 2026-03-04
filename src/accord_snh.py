@@ -2,7 +2,6 @@ import numpy as np
 from scipy import sparse
 import torch
 import torch.multiprocessing as mp
-import time
 from .utils import l2_label
 
 def T_lambda(omega, lamb):
