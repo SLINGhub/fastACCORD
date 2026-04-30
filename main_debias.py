@@ -2,7 +2,7 @@ import numpy as np
 from scipy import sparse
 import torch
 import torch.multiprocessing as mp
-import argparse, yaml
+import argparse, yaml, uuid
 from datetime import datetime
 
 from src.accord_snh_deb import accord_snh_deb
@@ -10,8 +10,7 @@ from src.logger import setup_logger, setup_main_logger
 from src.utils import partition_range
 
 DEFAULT_CONFIG={
-    "l1": [(10.0, 0.01)],
-    "l1_offset": 0,
+    "l12": [(10.0, 0.01)],
     "eps": 1e-7,
     "beta": 0.5,
     "sigma": 0.2,
@@ -21,12 +20,13 @@ DEFAULT_CONFIG={
     "max_outer": 100,
     "max_inner": 10,
     "row_divide": 0,
-    "label_start": 0,
+    "label_offset": 0,
     "log_interval": 1,
     "resume": None,
     "resume_from_whole": None,
     "total_device": 1,
     "worker_per_device": 1,
+    "l12_offset": 0,
     "CUDA": False,
     "float64": False
 }
@@ -42,9 +42,17 @@ cfg = {**DEFAULT_CONFIG, **config}
 flt = torch.float64 if cfg["float64"] else torch.float32
 
 parts = partition_range(int(cfg["row_min"]), int(cfg["row_max"]), int(cfg["row_divide"]))
-lambs = cfg["l1"]
+lambs = cfg["l12"]
 
-def run_process(rank, task_queue, results_queue):
+def process_task(task_id, lamb_no, X, cfg, main_logger, logger, device):
+    whole_omega = sparse.load_npz(cfg["resume_from_whole"])
+    omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
+    lam = lambs[lamb_no]
+    logger.info("Task %d - row size: %d, starting from: %d" % (task_id, parts[task_id][1] - parts[task_id][0], parts[task_id][0]))
+    _, finished = accord_snh_deb(X, lam, cfg, logger, part = parts[task_id], omega = omega_old, penalty_idx = lamb_no, task_idx = task_id + int(cfg["label_offset"]), device = device)
+    return finished
+
+def run_process(rank, cfg, task_queue, results_queue):
     device = torch.device(f"cuda:{rank}" if cfg["CUDA"] and torch.cuda.is_available() else "cpu")
     main_logger = setup_main_logger(args.log)
     logger = setup_logger(cfg, rank)
@@ -54,57 +62,86 @@ def run_process(rank, task_queue, results_queue):
             task_id, lamb_no = task_queue.get()
             if task_id is None:
                 break
-
-            whole_omega = sparse.load_npz(cfg["resume_from_whole"])
-            omega_old = torch.from_numpy((whole_omega[parts[task_id][0]:parts[task_id][1],:]).todense()).to(dtype = flt, device = device)
-            lam = lambs[lamb_no]
-            # main_logger.info(f"Task {task_id}-{lamb_no} Started [{rank}]")
-            logger.info("Task %d - row size: %d, starting from: %d" % (task_id, parts[task_id][1] - parts[task_id][0], parts[task_id][0]))
-            # for lamb in lambs:
-            _, finished = accord_snh_deb(X, lam, cfg, logger, part = parts[task_id], omega = omega_old, label = task_id + cfg["label_start"], device = device)
+            
+            finished = process_task(task_id, lamb_no, X, cfg, main_logger, logger, device)
             results_queue.put((task_id, lamb_no + 1, finished))
-            main_logger.info(f"Task {task_id}-{lamb_no} Completed [{rank}]")
+            main_logger.info(f"Task {lamb_no}-{task_id} Completed [{rank}]")
         except Exception as ee:
-            main_logger.error(f"Task {task_id}-{lamb_no}: Error {ee} on {rank}")
+            main_logger.error(f"Task {lamb_no}-{task_id}: Error {ee} on {rank}")
             results_queue.put((task_id, lamb_no + 1, ee))
 
 if __name__ == "__main__":
     main_logger = setup_main_logger(args.log)
+    
+    # Hash Persistence: Check config, then resume path, then random
+    if "run_hash" in config:
+        run_hash = config["run_hash"]
+    elif cfg["resume"]:
+        try:
+            parts = cfg["resume"].split('_')
+            run_hash = parts[-1]
+        except:
+            run_hash = uuid.uuid4().hex[:4]
+    else:
+        run_hash = uuid.uuid4().hex[:4]
+
+    cfg["run_hash"] = run_hash
     main_logger.info("Start Time: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    main_logger.info(f"Run Hash: {run_hash}")
+    main_logger.info(f"L12 Penalties: {cfg['l12']}")
 
     num_workers = int(cfg["total_device"])
     num_rows = int(cfg["row_divide"])
-    total_tasks = num_rows * (len(lambs) - int(cfg["l1_offset"]))
+    start_lamb = int(cfg["l12_offset"])
+    total_tasks = num_rows * (len(lambs) - start_lamb)
 
-    mp.set_start_method('spawn', force=True)
-    manager = mp.Manager()
-    task_queue = manager.Queue()
-    for i in range(num_rows):
-        task_queue.put((i, int(cfg["l1_offset"])))
-    results_queue = manager.Queue()
+    if num_workers > 1:
+        mp.set_start_method('spawn', force=True)
+        manager = mp.Manager()
+        task_queue = manager.Queue()
+        for i in range(num_rows):
+            task_queue.put((i, start_lamb))
+        results_queue = manager.Queue()
 
-    workers = []
-    for rank in range(num_workers):
-        p = mp.Process(target=run_process, args = (rank, task_queue, results_queue))
-        p.start()
-        workers.append(p)
+        workers = []
+        for rank in range(num_workers):
+            p = mp.Process(target=run_process, args = (rank, cfg, task_queue, results_queue))
+            p.start()
+            workers.append(p)
 
-    results = []
-    finished_tasks = 0
-    while finished_tasks < total_tasks:
-        task_id, lamb_no, result = results_queue.get()
-        results.append((task_id, lamb_no - 1, result))
-        finished_tasks += 1
+        results = []
+        finished_tasks = 0
+        while finished_tasks < total_tasks:
+            task_id, lamb_no, result = results_queue.get()
+            results.append((task_id, lamb_no - 1, result))
+            finished_tasks += 1
 
-        if lamb_no < len(lambs):
-            task_queue.put((task_id, lamb_no))
-        #main_logger.info(f"Progress: {finished_tasks}/{total_tasks} tasks completed.")
+            if lamb_no < len(lambs):
+                task_queue.put((task_id, lamb_no))
+            #main_logger.info(f"Progress: {finished_tasks}/{total_tasks} tasks completed.")
 
-    for _ in range(num_workers):
-        task_queue.put((None, None))
+        for _ in range(num_workers):
+            task_queue.put((None, None))
 
-    for p in workers:
-        p.join()
+        for p in workers:
+            p.join()
+
+    else:
+        results = []
+        rank = 0
+        device = torch.device(f"cuda:{rank}" if cfg["CUDA"] and torch.cuda.is_available() else "cpu")
+        logger = setup_logger(cfg, rank)
+        X = torch.from_numpy(np.load(cfg["data_file"])).type(flt).to(device)
+
+        for lamb_no in range(start_lamb, len(lambs)):
+            for task_id in range(num_rows):
+                try:
+                    finished = process_task(task_id, lamb_no, X, cfg, main_logger, logger, device)
+                    results.append((task_id, lamb_no, finished))
+                    main_logger.info(f"Task {lamb_no}-{task_id} Completed [{rank}]")
+                except Exception as ee:
+                    main_logger.error(f"Task {lamb_no}-{task_id}: Error {ee} on {rank}")
+                    results.append((task_id, lamb_no, ee))
 
     main_logger.info("All processes completed: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     results.sort()

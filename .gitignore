@@ -28,8 +28,9 @@ MANIFEST
 
 # misc
 .DS_Store
+.agent/
 *.log
 .ipynb_checkpoints
-data/
 project/
+results/
 out/

@@ -16,7 +16,7 @@ def obj_F2(omega, d, diag_ind, eps = 1e-5):
     ind = torch.arange(omega.shape[0], device=omega.device)
     prox_log = (omega[ind, diag_ind] - d[ind, diag_ind] - torch.sqrt((omega[ind, diag_ind] + d[ind, diag_ind]) ** 2 + 4))/2
 
-    dd = torch.where(torch.abs(omega) > eps, -d, 0.0)
+    dd = torch.where(torch.abs(omega) > eps, -d, torch.zeros_like(d))
     dd[ind, diag_ind] = prox_log
 
     return torch.square(dd).sum(dim = 1)/2
@@ -84,7 +84,7 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb, diag_ind, cfg):
         active_mask[active_indices] = still_active
     return F_new, torch.where(active_mask.unsqueeze(-1), omega, omega_next), torch.where(active_mask.unsqueeze(-1), d, d_next), ~active_mask
 
-def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu'):
+def accord_snh_deb(X, lamb, cfg, logger, part, omega, penalty_idx = 0, task_idx = 0, device = 'cpu'):
     """
     Semismooth Newton method for solving the accord problem on a partition of the data.
     """
@@ -147,7 +147,9 @@ def accord_snh_deb(X, lamb, cfg, logger, part, omega, label = 0, device = 'cpu')
         logger.info("F2: {f2:6.4f}".format(f2=f2.sum().item()))
 
     logger.info("Saving Results")
-    sparse.save_npz("%s_%s_deb_%s" % (cfg["out_file"], l2_label(lamb), label), sparse.csr_matrix(omega.cpu().numpy()))
+    run_hash = cfg.get("run_hash", "nohash")
+    save_path = "%s_%s_%s_%s_debias" % (cfg["out_file"], run_hash, penalty_idx, task_idx)
+    sparse.save_npz(save_path, sparse.csr_matrix(omega.cpu().numpy()))
     logger.info("Saving Complete!")
 
     return omega, ended

@@ -190,7 +190,7 @@ def newt_update(X, omega, d, lamb_tup, ind, device):
     zk = Z(omega_d) 
     bk = -(zk + 1/2)/(zk - 1/2)
     ck = (zk * omega_d + torch.sqrt(omega_d ** 2 + 4)/2)/(zk - 1/2)
-    dk_active = torch.cat((l1 * torch.ones_like(pos_ind), -l1 * torch.ones_like(neg_ind)))
+    dk_active = torch.cat((l1 * torch.ones_like(pos_ind, dtype=d.dtype), -l1 * torch.ones_like(neg_ind, dtype=d.dtype)))
 
     # generate submatrix s_active
     indices = torch.cat((torch.tensor([ind], device=device), active_set))
@@ -248,7 +248,7 @@ def backtrack_line_search(omega, d, omega_next, d_next, lamb_tup, diag_ind, cfg)
 
     return F_new, torch.where(active_mask.unsqueeze(-1), omega, omega_next), torch.where(active_mask.unsqueeze(-1), d, d_next), ~active_mask
 
-def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, label = 0, device = 'cpu'):
+def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, penalty_idx = 0, task_idx = 0, device = 'cpu'):
     """
     Semismooth Newton method for solving the accord problem on a partition of the data.
     """
@@ -329,7 +329,9 @@ def accord_snh(X, lamb_tup, cfg, logger, part, omega=None, label = 0, device = '
         omega[~converged], ended = accord_update(X, omega[~converged], all_ind[~converged] + d_off, lamb_tup, cfg, logger, device=device)
 
     logger.info("Saving Results")
-    sparse.save_npz("%s_%s_%s_%s" % (cfg["out_file"], round(l1*100), l2_label(l2), label), sparse.csr_matrix(omega.cpu().numpy()))
+    run_hash = cfg.get("run_hash", "nohash")
+    save_path = "%s_%s_%s_%s" % (cfg["out_file"], run_hash, penalty_idx, task_idx)
+    sparse.save_npz(save_path, sparse.csr_matrix(omega.cpu().numpy()))
     logger.info("Saving Complete!")
 
     return omega, ended
