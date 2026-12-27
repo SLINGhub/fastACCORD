@@ -138,11 +138,16 @@ fn partitioned_fit_and_resume() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn process_respects_offsets_and_leaves_scores_intact_on_a_bad_partition() -> Result<()> {
+const PROCESS: &[&str] = &[
+    "process",
+    "--config",
+    "process.yaml",
+    "--results-dir",
+    "merged",
+];
+
+fn write_process_fixture(root: &Path, l12_offset: usize, scales: &[(usize, f64)]) -> Result<()> {
     use tch::{Device, Kind, Tensor};
-    let dir = tempdir()?;
-    let root = dir.path();
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("data_sample/X_100.npy");
     let cfg = format!(
         "data_file: '{}'
@@ -151,25 +156,31 @@ row_max: 100
 row_divide: 3
 label_offset: 5
 l12: ['0.4, 0.01', '0.35, 0.01']
-l12_offset: 1
+l12_offset: {l12_offset}
 run_hash: book
 ",
         sample.display()
     );
     fs::write(root.join("process.yaml"), cfg)?;
+    for &(penalty, scale) in scales {
+        let matrix = Tensor::eye(100, (Kind::Double, Device::Cpu)) * scale;
+        for (label, start, count) in [(5, 0, 34), (6, 34, 33), (7, 67, 33)] {
+            let path = root.join(format!("out/test_book_{penalty}_{label}.npz"));
+            npz::Matrix::from_tensor(&matrix.narrow(0, start, count))?.save(&path)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn process_respects_offsets_and_leaves_scores_intact_on_a_bad_partition() -> Result<()> {
+    use tch::{Device, Kind, Tensor};
+    let dir = tempdir()?;
+    let root = dir.path();
+    write_process_fixture(root, 1, &[(1, 1.)])?;
     let id = Tensor::eye(100, (Kind::Double, Device::Cpu));
     let path = |label| root.join(format!("out/test_book_1_{label}.npz"));
-    for (label, start, count) in [(5, 0, 34), (6, 34, 33), (7, 67, 33)] {
-        npz::Matrix::from_tensor(&id.narrow(0, start, count))?.save(&path(label))?;
-    }
-    let args = [
-        "process",
-        "--config",
-        "process.yaml",
-        "--results-dir",
-        "merged",
-    ];
-    let output = run(root, &args);
+    let output = run(root, PROCESS);
     assert!(output.status.success(), "{output:?}");
     let merged = npz::read(&root.join("merged/test_book_1_omega.npz"))?;
     assert!(merged.rows(0..100)?.equal(&id));
@@ -179,9 +190,62 @@ run_hash: book
     assert!(csv.lines().nth(1).unwrap().starts_with("1,0,"));
 
     fs::copy(path(5), path(6))?;
-    let output = run(root, &args);
+    let output = run(root, PROCESS);
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("unexpected partition shape"));
     assert_eq!(fs::read_to_string(scores)?, csv);
+    Ok(())
+}
+
+#[test]
+fn failed_export_keeps_later_files_and_cleans_up_pending_writes() -> Result<()> {
+    use tch::{Device, Kind, Tensor};
+    // different scales make it easy to spot a mixup between penalties or matrices
+    let outputs = [
+        ("test_book_0_omega.npz", 2.),
+        ("test_book_0_theta.npz", 4.),
+        ("test_book_0_pcor.npz", 1.),
+        ("test_book_1_omega.npz", 3.),
+        ("test_book_1_theta.npz", 9.),
+        ("test_book_1_pcor.npz", 1.),
+    ];
+    for fail_at in 3..=outputs.len() {
+        let dir = tempdir()?;
+        let root = dir.path();
+        write_process_fixture(root, 0, &[(0, 2.), (1, 3.)])?;
+        let merged = root.join("merged");
+        let scores = merged.join("test_book_scores.csv");
+        let blocked = outputs
+            .get(fail_at)
+            .map_or_else(|| scores.clone(), |(name, _)| merged.join(name));
+        fs::create_dir_all(&blocked)?;
+        for (name, _) in outputs.iter().skip(fail_at + 1) {
+            fs::write(merged.join(name), "old matrix")?;
+        }
+        if blocked != scores {
+            fs::write(&scores, "old scores")?;
+        }
+
+        let output = run(root, PROCESS);
+        assert!(!output.status.success(), "expected failure at {blocked:?}");
+        assert!(!output.stderr.is_empty());
+        assert!(blocked.is_dir());
+        for &(name, scale) in &outputs[..fail_at] {
+            let expected = Tensor::eye(100, (Kind::Double, Device::Cpu)) * scale;
+            assert!(
+                npz::read(&merged.join(name))?
+                    .rows(0..100)?
+                    .equal(&expected)
+            );
+        }
+        if blocked != scores {
+            assert_eq!(fs::read_to_string(&scores)?, "old scores");
+        }
+        for (name, _) in outputs.iter().skip(fail_at + 1) {
+            assert_eq!(fs::read_to_string(merged.join(name))?, "old matrix");
+        }
+        // no temporary files left behind
+        assert_eq!(fs::read_dir(merged)?.count(), outputs.len() + 1);
+    }
     Ok(())
 }

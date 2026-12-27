@@ -291,6 +291,17 @@ pub(crate) fn validate<T>(m: &Csr<T>) -> Result<()> {
 }
 
 pub fn write<T: npyz::AutoSerialize + bytemuck::Pod>(path: &Path, matrix: &Csr<T>) -> Result<()> {
+    stage(path, matrix)?
+        .persist(path)
+        .with_context(|| format!("saving {}", path.display()))?;
+    Ok(())
+}
+
+// let independent archives compress together and still publish them in order
+pub(crate) fn stage<T: npyz::AutoSerialize + bytemuck::Pod>(
+    path: &Path,
+    matrix: &Csr<T>,
+) -> Result<tempfile::NamedTempFile> {
     validate(matrix)?;
     let parent = path
         .parent()
@@ -301,9 +312,7 @@ pub fn write<T: npyz::AutoSerialize + bytemuck::Pod>(path: &Path, matrix: &Csr<T
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     archive::save(temp.as_file_mut(), matrix)
         .with_context(|| format!("writing {}", path.display()))?;
-    temp.persist(path)
-        .with_context(|| format!("saving {}", path.display()))?;
-    Ok(())
+    Ok(temp)
 }
 
 #[cfg(test)]

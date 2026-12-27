@@ -192,14 +192,27 @@ pub fn run(
     for i in cfg.l12_offset..cfg.l12.len() {
         let omega = merge(cfg, mode, &hash, i)?;
         let path = |name: &str| append(&base, &format!("_{hash}_{i}_{name}{suffix}.npz"));
-        omega.save(&path("omega"))?;
-        let (theta, score) = match &omega {
-            Matrix::F32(m) => score::compute(m, &columns, n as usize, i)?,
-            Matrix::F64(m) => score::compute(m, &columns, n as usize, i)?,
-        };
+        let (saved, computed) = rayon::join(
+            || omega.save(&path("omega")),
+            || match &omega {
+                Matrix::F32(m) => score::compute(m, &columns, n as usize, i),
+                Matrix::F64(m) => score::compute(m, &columns, n as usize, i),
+            },
+        );
+        saved?;
+        let (theta, score) = computed?;
         drop(omega);
-        npz::write(&path("theta"), &theta)?;
-        npz::write(&path("pcor"), &theta_to_pcor(&theta)?)?;
+
+        // if saving theta fails, drop the new pcor and leave the old one alone
+        let pcor = path("pcor");
+        let (saved, pending) = rayon::join(
+            || npz::write(&path("theta"), &theta),
+            || npz::stage(&pcor, &theta_to_pcor(&theta)?),
+        );
+        saved?;
+        pending?
+            .persist(&pcor)
+            .with_context(|| format!("saving {}", pcor.display()))?;
         writeln!(
             csv,
             "{i},{},{},{}",
