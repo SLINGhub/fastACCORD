@@ -81,3 +81,5 @@ python tests/parity.py
 ```
 
 The last command runs the Python solvers and Rust CLI on the same machine. It checks float32 and float64 results, compressed checkpoint bytes, warm starts, iteration limits, merged matrices, partial correlations and scores. Use `python tests/parity.py --cuda` on a CUDA host. Compare builds with matching Torch, hardware, NumPy, SciPy and zlib versions since kernels, reductions and archive bytes can vary across environments.
+
+For end-to-end CPU timings run `python tests/benchmark.py`. It runs both CLIs on the sample and four seeded matrices up to 512 × 4,096, including startup and checkpoint writes. Each case has a warmup followed by five timed runs per CLI in alternating order. The script reports medians and checks every archive byte for byte. Pass `--repeats N` to change the number of timed runs.
