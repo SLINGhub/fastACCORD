@@ -1,10 +1,11 @@
+mod archive;
+
 use std::fs;
-use std::io::{BufWriter, Write};
 use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use npyz::npz::{NpzArchive, NpzWriter};
+use npyz::npz::NpzArchive;
 use npyz::sparse::Sparse;
 use npyz::{DType, TypeChar};
 use tch::{Device, Kind, Tensor, kind::Element};
@@ -227,7 +228,7 @@ pub(crate) fn validate<T>(m: &Csr<T>) -> Result<()> {
     Ok(())
 }
 
-pub fn write<T: npyz::AutoSerialize>(path: &Path, matrix: &Csr<T>) -> Result<()> {
+pub fn write<T: npyz::AutoSerialize + bytemuck::Pod>(path: &Path, matrix: &Csr<T>) -> Result<()> {
     validate(matrix)?;
     let parent = path
         .parent()
@@ -236,13 +237,8 @@ pub fn write<T: npyz::AutoSerialize>(path: &Path, matrix: &Csr<T>) -> Result<()>
     fs::create_dir_all(parent)?;
     // only replace a checkpoint once the zip directory and buffered data are on disk
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    {
-        let mut archive = NpzWriter::new(BufWriter::new(temp.as_file_mut()));
-        matrix
-            .write_npz(&mut archive)
-            .with_context(|| format!("writing {}", path.display()))?;
-        archive.zip_writer().finish()?.flush()?;
-    }
+    archive::save(temp.as_file_mut(), matrix)
+        .with_context(|| format!("writing {}", path.display()))?;
     temp.persist(path)
         .with_context(|| format!("saving {}", path.display()))?;
     Ok(())
