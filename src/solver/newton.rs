@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod openmp;
+
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use tch::{Device, Kind, Tensor};
@@ -55,7 +58,13 @@ fn solve_active(
     let gram = gram / x.size()[0];
     let _ = gram.diagonal(0, 0, 1).g_add_scalar_(l2);
     let _ = gram.get(diagonal).get(diagonal).g_add_(b);
-    let (factor, info) = gram.f_linalg_cholesky_ex(false, false)?;
+    let (factor, info) = {
+        // for small systems starting another team of threads costs more than the factorization
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let _limit =
+            (gram.device() == Device::Cpu && gram.size()[0] <= 256).then(openmp::single_thread);
+        gram.f_linalg_cholesky_ex(false, false)?
+    };
     if matches!(penalty, Penalty::Fit(..)) {
         let diag = factor.diagonal(0, 0, 1);
         let good = info.eq(0).logical_and(&(diag.max() / diag.min()).lt(300.));
