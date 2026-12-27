@@ -458,6 +458,7 @@ dependencies = [
  "clap",
  "flate2",
  "npyz",
+ "num-traits",
  "serde",
  "serde_yaml",
  "tch",

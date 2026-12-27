@@ -2,6 +2,7 @@ mod config;
 mod logger;
 pub mod npy;
 pub mod npz;
+pub mod process;
 mod runner;
 mod solver;
 pub mod utils;

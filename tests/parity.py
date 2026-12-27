@@ -1,6 +1,7 @@
 """Compare Rust checkpoints against the original solvers on the same machine."""
 
 import argparse
+import csv
 import filecmp
 from pathlib import Path
 import subprocess
@@ -96,6 +97,54 @@ def check(binary, cfg, debias=False):
     print(f"{root.name}  {len(expected)} identical archives")
 
 
+def process(binary, cfg, debias=False):
+    base = Path(cfg["out_file"]).parent
+    results = base / "results"
+    suffix = "_debias" if debias else ""
+    args = ["--results-dir", results]
+    if debias:
+        args.append("--debiased")
+    output = cli(binary, cfg, "process", *args)
+    prefix = f"Xout_{cfg['run_hash']}"
+    with (results / f"{prefix}_scores{suffix}.csv").open() as file:
+        scores = list(csv.DictReader(file))
+    x = np.load(cfg["data_file"])
+    n, p = x.shape
+    expected_scores = []
+    assert len(scores) == len(cfg["l12"])
+    for i, score in enumerate(scores):
+        name = f"{prefix}_{i}"
+        chunks = [sparse.load_npz(base / f"{name}_{j}{suffix}.npz") for j in range(cfg["row_divide"])]
+        omega = sparse.vstack(chunks)
+        merged = f"{name}_omega{suffix}.npz"
+        sparse.save_npz(base / "python" / merged, omega)
+        compare(base / "python" / merged, results / merged)
+
+        # the notebook thresholds theta for scoring only
+        d = sparse.diags(omega.diagonal())
+        theta = (d @ omega + omega.T @ d) / 2
+        s = sparse.diags(1 / np.sqrt(theta.diagonal()))
+        pcor = -s @ theta @ s
+        pcor.setdiag(1)
+        for key, reference in [("theta", theta), ("pcor", sparse.triu(pcor))]:
+            actual = sparse.load_npz(results / f"{name}_{key}{suffix}.npz")
+            assert actual.dtype == reference.dtype and actual.shape == reference.shape
+            assert actual.nnz == reference.nnz and (actual != reference).nnz == 0, (name, key)
+
+        t = (omega.T @ d + d @ omega) / 2
+        t.data[np.abs(t.data) < 1e-5] = 0
+        t.eliminate_zeros()
+        count = (t.nnz - p) / 2
+        bic = count * np.log(n) + np.sum((x @ (t @ sparse.diags(1 / omega.diagonal()))) ** 2) - n * np.sum(np.log(t.diagonal()))
+        epbic = bic + 4 * 0.1 * count * np.log(p)
+        expected_scores.append(epbic)
+        assert int(score["penalty_idx"]) == i and int(score["num_params"]) == count
+        assert float(score["bic"]) == bic and float(score["epbic"]) == epbic, (name, score, bic, epbic)
+    assert f"Minimum epBIC at penalty {np.argmin(expected_scores)}" in output
+    print(f"{base.name}  {len(scores)} matching merged matrices, precision matrices, correlations and scores")
+    return results
+
+
 def settings(root, name, double, cuda, **overrides):
     folder = root / name
     cfg = yaml.safe_load((ROOT / "cfg/config.yaml").read_text())
@@ -110,11 +159,26 @@ def suite(binary, root, double, cuda):
     precision = "64" if double else "32"
     fit = settings(root, "fit" + precision, double, cuda)
     check(binary, fit)
-    whole = root / f"whole{precision}.npz"
-    chunks = [sparse.load_npz(f"{fit['out_file']}_test_1_{i}.npz") for i in range(2)]
-    sparse.save_npz(whole, sparse.vstack(chunks))
-    check(binary, settings(root, "debias" + precision, double, cuda,
-                           l12=[0.01, 0.1], resume_from_whole=str(whole)), debias=True)
+    results = process(binary, fit)
+    whole = results / "Xout_test_1_omega.npz"
+    debias = settings(root, "debias" + precision, double, cuda,
+                      l12=[0.01, 0.1], resume_from_whole=str(whole))
+    check(binary, debias, debias=True)
+    process(binary, debias, debias=True)
+
+    # this crosses 8192 values and catches reductions that restart between buffers
+    rng = np.random.default_rng(2223)
+    large = settings(root, "score" + precision, double, cuda, row_max=51, row_divide=1, l12=["0.15, 0.01"])
+    folder = Path(large["out_file"]).parent
+    (folder / "python").mkdir(parents=True)
+    large["data_file"] = str(folder / "x.npy")
+    np.save(large["data_file"], rng.standard_normal((161, 51)))
+    m = rng.standard_normal((51, 51)) * (rng.random((51, 51)) < 0.2)
+    np.fill_diagonal(m, rng.random(51) + 0.1)
+    m[0, 1:3] = 1e-8
+    m[1:3, 0] = 0
+    sparse.save_npz(folder / "Xout_test_0_0.npz", sparse.csr_matrix(m.astype(np.float64 if double else np.float32)))
+    process(binary, large)
 
     # these force proximal updates, rejected steps, active set limits and the final buffer swap
     rng = np.random.default_rng(1729)

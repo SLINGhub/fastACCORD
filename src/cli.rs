@@ -9,6 +9,8 @@ pub enum Command {
     Fit,
     #[value(help = "Debias fitted precision matrices")]
     Debias,
+    #[value(help = "Merge partitions and compute precision, partial correlations and eBIC")]
+    Process,
 }
 
 #[derive(Debug, Parser)]
@@ -29,4 +31,15 @@ pub struct Args {
 
     #[arg(long, value_name = "HASH", help = "Override run hash")]
     pub run_hash: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        default_value = "results",
+        help = "Directory for processed outputs"
+    )]
+    pub results_dir: PathBuf,
+
+    #[arg(long, help = "Process debiased outputs")]
+    pub debiased: bool,
 }

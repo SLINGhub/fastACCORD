@@ -41,7 +41,14 @@ fn help_lists_commands_and_flags() -> Result<()> {
     let out = run(dir.path(), &["--help"]);
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout)?;
-    for token in ["fit", "debias", "--config", "--log", "--run-hash"] {
+    for token in [
+        "fit",
+        "debias",
+        "process",
+        "--config",
+        "--log",
+        "--run-hash",
+    ] {
         assert!(stdout.contains(token), "missing {token} in help");
     }
     Ok(())

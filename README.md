@@ -20,11 +20,15 @@ Build and run the CLI from the same shell
 
 ```sh
 cargo build --release --locked
-target/release/fastaccord fit --config cfg/config.yaml --log main.log
-target/release/fastaccord debias --config cfg/config_debias.yaml --log main_debias.log
+target/release/fastaccord fit --config cfg/config.yaml --run-hash 1af5
+target/release/fastaccord process --config cfg/config.yaml --run-hash 1af5
+target/release/fastaccord debias --config cfg/config_debias.yaml --run-hash f135
+target/release/fastaccord process --config cfg/config_debias.yaml --run-hash f135 --debiased
 ```
 
-Debiasing needs a merged fit matrix at `resume_from_whole`. Both commands accept `--run-hash` to override the output identifier. Paths in the YAML are relative to the working directory.
+The sample debias config reads the merged fit at `results/Xout_1af5_1_omega.npz`. The sample hashes above match the notebook. Reusing them replaces the corresponding output files. Paths in the YAML are relative to the working directory.
+
+`process` merges partitions and saves omega, precision and upper-triangular partial correlations in `results/` along with a CSV of BIC and extended pseudo-BIC scores. It uses the notebook's scoring threshold of `1e-5` and gamma of `0.1`. Use `--results-dir` to change the destination.
 
 ## Python requirements
 

@@ -12,6 +12,7 @@ clap = { version = "4", features = ["derive"] }
 # numpy uses zlib for savez_compressed
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 npyz = { version = "0.8.4", features = ["npz"] }
+num-traits = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 tch = "0.28"
