@@ -1,3 +1,2 @@
-#!/bin/bash
-#export CUDA_VISIBLE_DEVICES=0,1,2,3
-python main.py --config cfg/config.yaml --log main.log
+#!/bin/sh
+exec cargo run --quiet --release --locked -- fit --config cfg/config.yaml "$@"

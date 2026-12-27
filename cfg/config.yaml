@@ -1,7 +1,7 @@
 data_file: "data_sample/X_100.npy"
 out_file: "out/Xout"
 
-# intra-penalty, inter-penalty
+# l1, l2 for each fit
 l12:
   - 0.4, 0.01
   - 0.35, 0.01
@@ -17,7 +17,7 @@ max_round: 10
 max_outer: 100
 max_inner: 10
 
-#cfg for big data
+# row_max is exclusive
 row_min: 0
 row_max: 100
 row_divide: 2

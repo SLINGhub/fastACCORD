@@ -1,7 +1,7 @@
 data_file: "data_sample/X_100.npy"
 out_file: "out/Xout"
 
-# intra-penalty, inter-penalty
+# each l2 starts from the same fitted omega
 l12:
   - 0.01
   - 0.1
@@ -16,7 +16,7 @@ max_round: 10
 max_outer: 100
 max_inner: 10
 
-#cfg for big data
+# row_max is exclusive
 row_min: 0
 row_max: 100
 row_divide: 2
@@ -27,7 +27,6 @@ total_device: 2
 log_file: log/Xout_debias
 log_interval: 3
 
-# resume: "out/Xout_f228"
 resume_from_whole: "results/Xout_1af5_1_omega.npz"
 CUDA: False
 float64: True

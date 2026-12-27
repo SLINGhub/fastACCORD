@@ -1,162 +1,75 @@
 # Configuration guide
-This document explains each parameter in the YAML configuration with examples.
 
----
+See [config.yaml](config.yaml) for fitting and [config_debias.yaml](config_debias.yaml) for debiasing. Both use zero-based row, penalty and partition indices. Paths resolve from the working directory.
 
-## 1. Data I/O
+## Input and output
 
-### `data_file`
-Path to the input dataset.
-- Expected format: NumPy `.npy`.
-- Typically shaped `(n, p)` where `n` = samples and `p` = variables/features.
+| Key | Meaning |
+| --- | --- |
+| `data_file` | A normalized NumPy `.npy` matrix of shape `(n, p)`, with observations in rows and variables in columns. The solver uses the values as supplied. |
+| `out_file` | File prefix such as `out/Xout`. The runner creates the parent directory. |
+| `log_file` | Worker log prefix. Worker 0 appends to `<log_file>_0.log`. Pass `--log` separately for the main log. |
+| `run_hash` | Optional run identifier. The CLI override `--run-hash` takes priority. Otherwise the runner uses this value, the last underscore-delimited part of `resume`, or four random hexadecimal digits. Use an existing hash for processing. |
 
-### `out_file`
-Output directory where results/checkpoints will be written.
+The fit checkpoint for penalty 1 and partition label 3 with hash `1af5` is `out/Xout_1af5_1_3.npz`. Debias adds `_debias` before the extension. Changing the hash keeps prior output files separate.
 
----
+## Penalty path
 
-## 2. Regularization (L1 & L2 penalties)
+Fit accepts a sequence of L1 and L2 pairs. L1 sets the off-diagonal threshold and L2 regularizes the linear systems. Each partition continues from the preceding penalty.
 
-### `l12:`
-A list of `(l1_penalty, l2_penalty)` pairs. The solver typically runs once per pair.
-
-Example:
+```yaml
 l12:
-  - 0.46, 0.01
-  - 0.43, 0.01
-  - 0.40, 0.01
+  - 0.4, 0.01
+  - 0.35, 0.01
+  - 0.3, 0.01
+```
 
-Meaning:
-- `l1_penalty`: Lasso-type sparsity-inducing penalty.
-- `l2_penalty`: Ridge-type regularity penalty.
+Debias takes one L2 value per entry and recomputes each solution on the support of the same fitted matrix.
 
----
+```yaml
+l12: [0.01, 0.1]
+resume_from_whole: results/Xout_1af5_1_omega.npz
+```
 
-## 3. Line search / acceptance controls
+## Partitioning and devices
 
-### `rho`
-Backtracking shrink factor.
-- In Newton updates, it damps an overly aggressive Newton step (moves closer to the previous iterate).
-- In proximal updates, it reduces the step size `tau` when an acceptance test fails.
-Smaller `rho` ⇒ stronger shrinkage (more conservative); larger `rho` ⇒ weaker shrinkage (more aggressive).
+| Key | Meaning |
+| --- | --- |
+| `row_min`, `row_max` | Solve rows in `[row_min, row_max)`. Set these to `0` and `p` to fit the full matrix. |
+| `row_divide` | Number of partitions. For 10 rows and 3 partitions the sizes are 4, 3 and 3. Increasing the count reduces the dense working set per partition. |
+| `total_device` | Number of concurrent partition workers, capped at the partition count. CPU workers share the input. With CUDA, each worker uses its own visible device. |
+| `CUDA` | Use CUDA when available. The CLI logs a CPU fallback when CUDA is unavailable and reports a device-count error if too few GPUs are visible. |
+| `float64` | Use float64 when true and float32 otherwise. Input and warm starts are converted to this precision. |
+| `label_offset` | Added to partition indices in checkpoint names, including the names used for resume. The numerical row range still comes from `row_min` and `row_max`. |
 
-### `sigma`
-Armijo-type constant for Newton backtracking.
-- It controls how much the merit must decrease before a Newton step is accepted.
-Larger `sigma` ⇒ stricter acceptance (more backtracking); smaller `sigma` ⇒ easier acceptance.
+On CPU, independent Newton row solves can run in parallel within each partition. Set `RAYON_NUM_THREADS=1` to serialize those batches. Torch also controls its own kernel threads. Partition boundaries can affect the joint proximal line search. Keep the same partitioning and precision when comparing runs.
 
-### `gamma`
-Early-stop threshold for proximal updates.
-- It decides whether the proximal phase has improved enough (relative reduction of the merit) to terminate.
-Larger `gamma` ⇒ stops earlier; smaller `gamma` ⇒ requires more improvement (runs longer).
+## Resume
 
----
+`l12_offset` is the first penalty index to run or process. For example, to resume fitting at penalty 2 using the existing results from penalty 1, use the same input, penalty list, row bounds and partition labels.
 
-## 4. Step size and numerical tolerances
+```yaml
+resume: out/Xout_1af5
+l12_offset: 2
+```
 
-### `tau_init`
-Initial step size for proximal gradient steps.
-- Too large → frequent backtracking or instability.
-- Too small → slower progress.
+For partition label 3 this reads `out/Xout_1af5_1_3.npz` and writes `out/Xout_1af5_2_3.npz`. When the offset is zero, the input name is `<resume>_<label>.npz`.
 
-### `eps`
-Numerical tolerance used for convergence checks and sparsity thresholding.
-Common uses:
-- Marking rows as converged if a residual/merit function is below `eps`.
-- Counting nonzeros via `|omega_ij| > eps`.
+`resume_from_whole` takes a sparse `p × p` omega archive. The runner reads it once and extracts each worker's rows. Fit gives `resume` priority if both settings are present. Debias always requires `resume_from_whole`. Use a new hash to write a separate run.
 
----
+## Solver controls
 
-## 5. Iteration limits
+| Key | Meaning |
+| --- | --- |
+| `eps` | Residual tolerance for row convergence. Debias fixes the support to entries with `abs(omega) > eps`. |
+| `rho` | Backtracking factor in `(0, 1]`. Multiplies the trial step after a rejected update. |
+| `sigma` | Controls the required decrease in the Newton merit function. |
+| `gamma` | The proximal phase can end when the new summed merit falls below `gamma` times its initial value. |
+| `tau_init` | Initial step size for each proximal iteration. |
+| `max_round` | Maximum global rounds. Setting this to zero during fitting sends remaining rows directly to the ACCORD-only phase. |
+| `max_outer` | Maximum iterations per proximal or ACCORD-only call. |
+| `max_inner` | Maximum Newton updates per fit round and backtracking limit. Debias performs one Newton update per round and allows zero backtracking steps. |
+| `max_active` | Fit tries Newton updates when a row has at most `max(n, max_active)` active entries. The sample count is a lower bound on this limit. Other unconverged rows use the proximal step. |
+| `log_interval` | Frequency of proximal progress reports. The ACCORD-only phase also tests objective convergence at this interval, so changing it can change the result. |
 
-### `max_round`
-Maximum number of global outer rounds (top-level iterations).
-
-### `max_outer`
-Maximum iterations for an outer loop inside proximal methods (e.g., PGD iterations).
-
-### `max_inner`
-Maximum iterations for inner loops, commonly used for:
-- backtracking line search iterations, and/or
-- inner updates per outer iteration.
-
-### `max_active`
-Maximum number of active varialbes allowed for updating the row with semismooth Newton update
-- If the number of active rows exceeds `max_active`, only a subset of rows will be updated.
-- Excessive `max_active` will slow down solving the linear system in the Newton update process. Also, avoid setting `max_active` bigger than the number of samples in the dataset if L2 penalty is 0.
-
----
-
-## 6. Large-scale row partitioning (multi-GPU / chunking)
-
-These parameters specify which rows of the problem are processed and how rows are chunked.
-
-### `row_min`
-Starting row index.
-
-### `row_max`
-Ending row index.
-- Often equals `p` when computing all rows.
-
-### `row_divide`
-Row chunk size per partition.
-- Smaller → lower memory per chunk but more overhead.
-- Larger → better throughput but higher memory usage.
-
-### `total_device`
-Number of Processes used for the run. When CUDA is enabled, each process uses separate GPU.
-
-### `label_offset`
-Integer offset added to each `task_id` when naming/saving outputs.
-- Useful when splitting a large run into multiple batches and you want output indices to continue from a previous run.
-
-### `l12_offset`
-The index of the penalty in the `l12` list to start from. 
-- Useful for resuming a run from a specific penalty. 
-- When used, you should typically also set `resume` to point to the results of the penalty exactly before this index (i.e. `l12_offset - 1`).
-
----
-
-## 7. Logging
-
-### `log_file`
-log file for each process.
-
-### `log_interval`
-How frequently to log progress (every `log_interval` iterations).
-
----
-
-## 8. Resume / Warm start (optional)
-
-### `resume`
-Path prefix for resuming from previously saved partition-level results.
-- If set, the runner attempts to load the saved `omega` for each `(lambda, task_id)` and continue.
-- Useful for restarting an interrupted run using per-partition checkpoints.
-
-### `resume_from_whole`
-Path to a saved **full** solution matrix (typically a `.npz` saved via `scipy.sparse`).
-- If set, the runner slices the rows corresponding to the current partition and uses the slice as the initial `omega_old`.
-
----
-
-## 9. Device and precision
-
-### `CUDA`
-Enable CUDA (GPU) execution.
-
-### `float64`
-Numeric precision setting:
-- `False` → float32 (`torch.float32`)
-- `True` → float64 (`torch.float64`)
-
-Notes:
-- float64 improves numerical stability but costs ~2× memory and can be much slower on many GPUs.
-- For very large `p`, float32 is often necessary to avoid OOM.
-
----
-
-## Practical Tips
-
-- If out of memory error occurs, increase `row_divide`, reduce `max_active` and/or keep `float64: False`.
-- If progress is slow, consider tuning `tau_init`, `rho`, and `sigma` to reduce excessive backtracking.
+A fit that exhausts its final iteration limit still saves a checkpoint. The main log lists unfinished `partition-penalty` pairs. Debias retains the Python completion flag even if it reaches `max_round`. Check the converged row count in the worker logs.
