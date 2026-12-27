@@ -72,9 +72,18 @@ fn penalty_list(cfg: &Config, mode: Mode) -> String {
     let start = if mode == Mode::Fit { cfg.l12_offset } else { 0 };
     let values = cfg.l12[start..]
         .iter()
-        .map(|p| match p {
-            Penalty::Fit(a, b) => format!("'{a}, {b}'"),
-            Penalty::Debias(b) => format!("{b:?}"),
+        .enumerate()
+        .map(|(i, p)| {
+            // library callers can replace penalties after loading the config
+            if let Some((original, label)) = cfg.l12_labels.get(start + i)
+                && p == original
+            {
+                return label.clone();
+            }
+            match p {
+                Penalty::Fit(a, b) => format!("'{a}, {b}'"),
+                Penalty::Debias(b) => crate::config::python_float(*b),
+            }
         })
         .collect::<Vec<_>>();
     format!("[{}]", values.join(", "))
@@ -301,6 +310,27 @@ impl Job<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn penalty_labels_follow_the_python_slice_and_number_format() -> Result<()> {
+        let base = "data_file: x.npy\nout_file: out/x\nrow_max: 1\nl12_offset: 1\n";
+        let mut fit = Config::parse(
+            &format!("{base}l12: ['0.4, 0.1', '0.3000,0.0100']"),
+            Mode::Fit,
+        )?;
+        assert_eq!(penalty_list(&fit, Mode::Fit), "['0.3000,0.0100']");
+        fit.l12[1] = Penalty::Fit(0.2, 0.1);
+        assert_eq!(penalty_list(&fit, Mode::Fit), "['0.2, 0.1']");
+        let debias = Config::parse(
+            &format!("{base}l12: [0, 1.0e-5, 2.0, 1.0e+18]"),
+            Mode::Debias,
+        )?;
+        assert_eq!(
+            penalty_list(&debias, Mode::Debias),
+            "[0, 1e-05, 2.0, 1e+18]"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_warm_start_can_fall_back_to_the_saved_partition() -> Result<()> {

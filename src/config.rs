@@ -58,6 +58,30 @@ impl Penalty {
     }
 }
 
+fn penalty_label(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("'{s}'")
+            .replace('\t', "\\t")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r"),
+        Value::Number(n) if n.is_f64() => python_float(n.as_f64().unwrap()),
+        Value::Number(n) => n.to_string(),
+        Value::Sequence(pair) => {
+            format!("[{}, {}]", penalty_label(&pair[0]), penalty_label(&pair[1]))
+        }
+        _ => unreachable!("penalties were already validated"),
+    }
+}
+
+pub(crate) fn python_float(v: f64) -> String {
+    let text = format!("{v:?}");
+    if let Some((fraction, exp)) = text.split_once('e') {
+        format!("{fraction}e{:+03}", exp.parse::<i32>().unwrap())
+    } else {
+        text
+    }
+}
+
 fn penalties<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Penalty>, D::Error> {
     let items = Vec::<Value>::deserialize(input)?;
     items
@@ -91,6 +115,8 @@ pub struct Config {
     pub run_hash: Option<String>,
     #[serde(deserialize_with = "penalties")]
     pub l12: Vec<Penalty>,
+    #[serde(skip)]
+    pub l12_labels: Vec<(Penalty, String)>,
     #[serde(deserialize_with = "number")]
     pub eps: f64,
     #[serde(deserialize_with = "number")]
@@ -142,6 +168,7 @@ impl Default for Config {
             resume_from_whole: None,
             run_hash: None,
             l12: vec![Penalty::Fit(0.2, 0.01)],
+            l12_labels: Vec::new(),
             eps: 1e-7,
             beta: 0.5,
             sigma: 0.2,
@@ -174,8 +201,22 @@ impl Config {
     }
 
     pub fn parse(yaml: &str, mode: Mode) -> Result<Self> {
-        let cfg: Self = serde_yaml::from_str(yaml)?;
+        let mut cfg: Self = serde_yaml::from_str(yaml)?;
         cfg.validate(mode)?;
+
+        // python prints the yaml items before parsing the fit pairs, keep their spacing and trailing zeros
+        #[derive(Deserialize)]
+        struct Labels {
+            #[serde(default)]
+            l12: Vec<Value>,
+        }
+        let labels: Labels = serde_yaml::from_str(yaml)?;
+        cfg.l12_labels = cfg
+            .l12
+            .iter()
+            .copied()
+            .zip(labels.l12.iter().map(penalty_label))
+            .collect();
         Ok(cfg)
     }
 
