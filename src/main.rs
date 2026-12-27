@@ -1,14 +1,13 @@
 mod cli;
 
 use anyhow::{Result, ensure};
-use clap::Parser;
 use std::path::Path;
 
-use cli::{Args, Command};
+use cli::Command;
 use fastaccord::{Config, Logger, Mode, run};
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let args = cli::parse();
     ensure!(
         !args.debiased || args.command == Command::Process,
         "--debiased is for processing debiased partitions"

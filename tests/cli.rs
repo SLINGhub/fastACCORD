@@ -36,9 +36,9 @@ float64: true
 }
 
 #[test]
-fn help_lists_commands_and_flags() -> Result<()> {
+fn process_help_lists_commands_and_flags() -> Result<()> {
     let dir = tempdir()?;
-    let out = run(dir.path(), &["--help"]);
+    let out = run(dir.path(), &["process", "--help"]);
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout)?;
     for token in [
@@ -50,6 +50,42 @@ fn help_lists_commands_and_flags() -> Result<()> {
         "--run-hash",
     ] {
         assert!(stdout.contains(token), "missing {token} in help");
+    }
+    Ok(())
+}
+
+#[test]
+fn fit_and_debias_keep_the_python_usage_lines() -> Result<()> {
+    let dir = tempdir()?;
+    for (args, program) in [
+        (vec![], "main.py"),
+        (vec!["fit"], "main.py"),
+        (vec!["--config", "debias"], "main.py"),
+        (vec!["debias"], "main_debias.py"),
+    ] {
+        let usage = format!("usage: {program} [-h] [--config CONFIG] [--log LOG]");
+        for flag in ["-h", "--help"] {
+            let output = run(dir.path(), &[args.as_slice(), &[flag]].concat());
+            assert!(output.status.success());
+            assert!(output.stderr.is_empty());
+            assert_eq!(
+                String::from_utf8(output.stdout)?.lines().next(),
+                Some(usage.as_str())
+            );
+        }
+        for (flags, reason) in [
+            (vec!["--bogus", "x"], "unrecognized arguments: --bogus x"),
+            (vec!["--config"], "argument --config: expected one argument"),
+            (vec!["--log"], "argument --log: expected one argument"),
+        ] {
+            let output = run(dir.path(), &[args.as_slice(), &flags].concat());
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(output.stderr)?,
+                format!("{usage}\n{program}: error: {reason}\n")
+            );
+        }
     }
     Ok(())
 }
