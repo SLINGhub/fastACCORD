@@ -1,0 +1,32 @@
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum Command {
+    #[default]
+    #[value(help = "Fit precision matrices")]
+    Fit,
+    #[value(help = "Debias fitted precision matrices")]
+    Debias,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "fastaccord",
+    version,
+    about = "Sparse precision matrix estimation with fastACCORD"
+)]
+pub struct Args {
+    #[arg(value_enum, default_value_t = Command::Fit, help = "Mode to run")]
+    pub command: Command,
+
+    #[arg(long, value_name = "PATH", help = "Path to the config file")]
+    pub config: PathBuf,
+
+    #[arg(long, value_name = "PATH", help = "Path to the main log file")]
+    pub log: Option<PathBuf>,
+
+    #[arg(long, value_name = "HASH", help = "Override run hash")]
+    pub run_hash: Option<String>,
+}

@@ -16,6 +16,16 @@ export LIBTORCH_USE_PYTORCH=1
 cargo test --locked
 ```
 
+Build and run the CLI from the same shell
+
+```sh
+cargo build --release --locked
+target/release/fastaccord fit --config cfg/config.yaml --log main.log
+target/release/fastaccord debias --config cfg/config_debias.yaml --log main_debias.log
+```
+
+Debiasing needs a merged fit matrix at `resume_from_whole`. Both commands accept `--run-hash` to override the output identifier. Paths in the YAML are relative to the working directory.
+
 ## Python requirements
 
 Install the required Python libraries using the command below before running the project. 
