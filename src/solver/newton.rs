@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use tch::{Device, Kind, Tensor};
 
 use super::{Penalty, Problem, State, nonzero};
@@ -6,6 +7,15 @@ use super::{Penalty, Problem, State, nonzero};
 pub(super) struct Support {
     columns: Tensor,
     diagonal: i64,
+}
+
+impl Support {
+    fn shallow_clone(&self) -> Self {
+        Self {
+            columns: self.columns.shallow_clone(),
+            diagonal: self.diagonal,
+        }
+    }
 }
 
 pub(super) fn support(mask: &Tensor, offset: i64) -> Result<Vec<Support>> {
@@ -60,10 +70,52 @@ fn solve_active(
     Ok(Some(solved))
 }
 
-impl Problem<'_> {
-    fn fit_row(&self, wd: Tensor, diagonal: i64, next: &mut State, l1: f64) -> Result<bool> {
-        let x = self.x;
-        let (b, c) = coefficients(&wd.get(diagonal));
+struct Batch<'a> {
+    x: Tensor,
+    penalty: Penalty,
+    offset: i64,
+    rows: &'a [i64],
+    valid: &'a mut [bool],
+    state: State,
+    trial: State,
+    b: Tensor,
+    c: Tensor,
+    fixed: Option<Vec<Support>>,
+}
+
+impl Batch<'_> {
+    fn propose(self) -> Result<()> {
+        let _guard = tch::no_grad_guard();
+        for (i, &row) in self.rows.iter().enumerate() {
+            let mut next = State {
+                omega: self.trial.omega.get(i as i64),
+                d: self.trial.d.get(i as i64),
+            };
+            let coeff = (self.b.get(i as i64), self.c.get(i as i64));
+            let diagonal = row + self.offset;
+            match self.penalty {
+                Penalty::Fit(l1, _) => {
+                    let wd = self.state.omega.get(row) + self.state.d.get(row);
+                    self.valid[i] = self.fit_row(wd, diagonal, &mut next, l1, coeff)?;
+                }
+                Penalty::Debias(_) => {
+                    let support = &self.fixed.as_ref().context("missing debias support")?[i];
+                    self.debias_row(coeff, diagonal, &mut next, support)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fit_row(
+        &self,
+        wd: Tensor,
+        diagonal: i64,
+        next: &mut State,
+        l1: f64,
+        (b, c): (Tensor, Tensor),
+    ) -> Result<bool> {
+        let x = &self.x;
         let _ = wd.get(diagonal).zero_();
         let positive = nonzero(&wd.gt(l1));
         let negative = nonzero(&wd.lt(-l1));
@@ -94,13 +146,12 @@ impl Problem<'_> {
 
     fn debias_row(
         &self,
-        wd: &Tensor,
+        (b, c): (Tensor, Tensor),
         diagonal: i64,
         next: &mut State,
         fixed: &Support,
     ) -> Result<()> {
-        let x = self.x;
-        let (b, c) = coefficients(&wd.get(diagonal));
+        let x = &self.x;
         let selected = x.index_select(1, &fixed.columns);
         let rhs = Tensor::zeros(fixed.columns.size(), (x.kind(), x.device()));
         rhs.get(fixed.diagonal).copy_(&(-&c));
@@ -114,6 +165,80 @@ impl Problem<'_> {
         next.d.copy_(&dual);
         Ok(())
     }
+}
+
+impl Problem<'_> {
+    fn proposals(
+        &self,
+        state: &State,
+        rows: &Tensor,
+        fixed: Option<&[Support]>,
+    ) -> Result<(Tensor, State)> {
+        let size = [rows.size()[0], self.x.size()[1]];
+        let options = (self.x.kind(), self.x.device());
+        let trial = State {
+            omega: Tensor::zeros(size, options),
+            d: Tensor::empty(size, options),
+        };
+        // one elementwise pass over the diagonal keeps the scalar math off the per-row path
+        let diag = |x: &Tensor| x.diagonal(self.offset, 0, 1).index_select(0, rows);
+        let (b, c) = coefficients(&(diag(&state.omega) + diag(&state.d)));
+        let indices = Vec::<i64>::try_from(rows.to_device(Device::Cpu))?;
+        // leave room for blas on larger systems and skip the pool for small batches
+        const MIN_BATCH: usize = 12;
+        let workers = self.cfg.total_device.min(self.cfg.row_divide).max(1);
+        let threads = if self.x.device() == Device::Cpu {
+            (tch::get_num_threads() as usize / workers)
+                .min(indices.len() / MIN_BATCH)
+                .clamp(1, 4)
+        } else {
+            1
+        };
+        let chunk = indices.len().div_ceil(threads);
+        // batches read the same iterate and write disjoint row slices, then line search runs in row order
+        let mut valid = vec![true; indices.len()];
+        let batches = indices
+            .chunks(chunk)
+            .zip(valid.chunks_mut(chunk))
+            .enumerate()
+            .map(|(i, (rows, valid))| {
+                let slice = |t: &Tensor| t.narrow(0, (i * chunk) as i64, rows.len() as i64);
+                Batch {
+                    x: self.x.shallow_clone(),
+                    penalty: self.penalty,
+                    offset: self.offset,
+                    rows,
+                    valid,
+                    state: state.shallow_clone(),
+                    trial: State {
+                        omega: slice(&trial.omega),
+                        d: slice(&trial.d),
+                    },
+                    b: slice(&b),
+                    c: slice(&c),
+                    fixed: fixed.map(|support| {
+                        rows.iter()
+                            .map(|&r| support[r as usize].shallow_clone())
+                            .collect()
+                    }),
+                }
+            });
+        if threads == 1 {
+            for batch in batches {
+                batch.propose()?;
+            }
+        } else {
+            batches
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .try_for_each(Batch::propose)?;
+        }
+        if valid.iter().all(|&ok| ok) {
+            return Ok((rows.shallow_clone(), trial));
+        }
+        let keep = nonzero(&Tensor::from_slice(&valid).to_device(rows.device()));
+        Ok((rows.index_select(0, &keep), trial.select(&keep)))
+    }
 
     pub(super) fn newton_step(
         &self,
@@ -122,47 +247,10 @@ impl Problem<'_> {
         converged: &mut Tensor,
         fixed: Option<&[Support]>,
     ) -> Result<Tensor> {
-        let size = [rows.size()[0], self.x.size()[1]];
-        let options = (self.x.kind(), self.x.device());
-        let trial = State {
-            omega: Tensor::zeros(size, options),
-            d: Tensor::empty(size, options),
-        };
-        let mut valid = Vec::with_capacity(rows.numel());
-        for row in Vec::<i64>::try_from(rows.to_device(Device::Cpu))? {
-            let target = valid.len() as i64;
-            let mut next = State {
-                omega: trial.omega.get(target),
-                d: trial.d.get(target),
-            };
-            let wd = state.omega.get(row) + state.d.get(row);
-            let diagonal = row + self.offset;
-            match self.penalty {
-                Penalty::Fit(l1, _) => {
-                    if !self.fit_row(wd, diagonal, &mut next, l1)? {
-                        continue;
-                    }
-                }
-                Penalty::Debias(_) => {
-                    let support = &fixed.context("missing debias support")?[row as usize];
-                    self.debias_row(&wd, diagonal, &mut next, support)?;
-                }
-            }
-            valid.push(row);
+        let (eligible, mut trial) = self.proposals(state, rows, fixed)?;
+        if eligible.numel() == 0 {
+            return Ok(eligible);
         }
-        if valid.is_empty() {
-            return Ok(rows.narrow(0, 0, 0));
-        }
-        let count = valid.len() as i64;
-        let eligible = if valid.len() == rows.numel() {
-            rows.shallow_clone()
-        } else {
-            Tensor::from_slice(&valid).to_device(rows.device())
-        };
-        let mut trial = State {
-            omega: trial.omega.narrow(0, 0, count),
-            d: trial.d.narrow(0, 0, count),
-        };
         let (f2, rejected) = self.backtrack(
             &state.select(&eligible),
             &mut trial,

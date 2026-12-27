@@ -214,3 +214,30 @@ fn sparse_backtracking_and_proximal_step_follow_the_dense_formulas() -> Result<(
     assert!(dual.allclose(&(-next.matmul(&x.tr()).matmul(&x) / 5), 0., 1e-14, false));
     Ok(())
 }
+
+#[test]
+fn newton_batches_preserve_row_order_and_debias_support() -> Result<()> {
+    let x = fastaccord::npy::read(std::path::Path::new("data_sample/X_100.npy"))?;
+    let log = Logger::silent();
+    let parallel = Config {
+        row_divide: 1,
+        total_device: 1,
+        ..settings()
+    };
+    // reserve the full thread budget for other partitions to force serial row solves
+    let serial = Config {
+        total_device: tch::get_num_threads() as usize,
+        row_divide: tch::get_num_threads() as usize,
+        ..parallel.clone()
+    };
+    let fit = |cfg| accord_snh(&x, (0.2, 0.01), cfg, &log, 7..96, None);
+    let a = fit(&parallel)?;
+    let b = fit(&serial)?;
+    assert!(a.omega.equal(&b.omega));
+    assert_eq!(a.finished, b.finished);
+    let debias = |cfg, omega| accord_snh_deb(&x, 0.1, cfg, &log, 7..96, omega);
+    let a = debias(&parallel, a.omega)?;
+    let b = debias(&serial, b.omega)?;
+    assert!(a.omega.equal(&b.omega));
+    Ok(())
+}

@@ -121,7 +121,18 @@ impl State {
         Self { omega, d }
     }
 
+    fn shallow_clone(&self) -> Self {
+        Self {
+            omega: self.omega.shallow_clone(),
+            d: self.d.shallow_clone(),
+        }
+    }
+
     fn select(&self, rows: &Tensor) -> Self {
+        // masks always return sorted, unique rows, so a full selection can share both tensors
+        if rows.numel() == self.omega.size()[0] as usize {
+            return self.shallow_clone();
+        }
         Self {
             omega: self.omega.index_select(0, rows),
             d: self.d.index_select(0, rows),
@@ -129,6 +140,11 @@ impl State {
     }
 
     fn update(&mut self, rows: &Tensor, other: &Self) {
+        if rows.numel() == self.omega.size()[0] as usize {
+            self.omega.copy_(&other.omega);
+            self.d.copy_(&other.d);
+            return;
+        }
         let _ = self.omega.index_copy_(0, rows, &other.omega);
         let _ = self.d.index_copy_(0, rows, &other.d);
     }
