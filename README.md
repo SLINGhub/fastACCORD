@@ -55,8 +55,8 @@ Use the hash printed by `fit` in place of `HASH`. Set `resume_from_whole` to the
 Use `fastaccord::run` for a complete configured run. To fit a row range in memory, call `accord_snh` with the input tensor, penalties and a half-open range. The returned `Solution` contains the fitted tensor and the original solver's completion flag.
 
 ```rust
-use std::path::Path;
 use fastaccord::{Config, Logger, Mode, accord_snh, accord_snh_deb, npy};
+use std::path::Path;
 
 fn main() -> anyhow::Result<()> {
     let cfg = Config::load(Path::new("cfg/config.yaml"), Mode::Fit)?;

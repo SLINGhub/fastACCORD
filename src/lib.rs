@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 mod config;
 mod logger;
 pub mod npy;
