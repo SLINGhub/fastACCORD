@@ -34,3 +34,8 @@ MANIFEST
 project/
 results/
 out/
+
+# rust + the python reference environment
+/target/
+/.venv/
+/libtorch

@@ -2,7 +2,21 @@
 
 A fast, scalable implementation of the ACCORD (based on the Semismooth Newton method and Proximal Gradient Descent) using PyTorch. Designed for large-scale data optimization, this project supports multiprocessing and GPU acceleration to efficiently solve massive-scale optimization problems.
 
-## Requirements
+## Rust build
+
+This branch ports fastACCORD to Rust and keeps the Python implementation for comparison. The Rust library links to LibTorch 2.16.0 for the same CPU and CUDA operations. Place the extracted distribution in `libtorch/` or set `LIBTORCH` to its root directory.
+
+You can also use the libraries from a matching PyTorch installation. From the project root on macOS or Linux, run
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt torch==2.16.0
+export LIBTORCH_USE_PYTORCH=1
+cargo test --locked
+```
+
+## Python requirements
 
 Install the required Python libraries using the command below before running the project. 
 (If you are running in a GPU environment, it is highly recommended to install the appropriate version of PyTorch from the official website first.)

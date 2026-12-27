@@ -1,0 +1,22 @@
+[package]
+name = "fastaccord"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+npyz = { version = "0.8.4", features = ["npz"] }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+tch = "0.28"
+torch-sys = "0.28"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
