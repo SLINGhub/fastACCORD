@@ -41,6 +41,13 @@ impl Logger {
         })
     }
 
+    pub fn stdout() -> Self {
+        Self {
+            echo: true,
+            ..Self::silent()
+        }
+    }
+
     pub fn silent() -> Self {
         Self {
             start: Instant::now(),
@@ -50,12 +57,19 @@ impl Logger {
     }
 
     pub fn info(&self, message: impl Display) -> Result<()> {
-        let Some(file) = &self.file else {
+        if self.file.is_none() && !self.echo {
             return Ok(());
-        };
+        }
         let line = format!("[{:.2}] {message}\n", self.start.elapsed().as_secs_f64());
-        let mut file = file.lock().map_err(|_| anyhow!("log file lock poisoned"))?;
-        file.write_all(line.as_bytes())?;
+        let mut file = self
+            .file
+            .as_ref()
+            .map(Mutex::lock)
+            .transpose()
+            .map_err(|_| anyhow!("log file lock poisoned"))?;
+        if let Some(output) = &mut file {
+            output.write_all(line.as_bytes())?;
+        }
         if self.echo {
             io::stdout().lock().write_all(line.as_bytes())?;
         }
