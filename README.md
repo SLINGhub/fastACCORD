@@ -44,6 +44,10 @@ target/release/fastaccord process --config cfg/config.yaml --run-hash HASH
 
 Use the hash printed by `fit` in place of `HASH`. Set `resume_from_whole` to the merged omega for the penalty you want to debias. Run `fastaccord debias --config cfg/config_debias.yaml`, then pass that run's hash, config and `--debiased` to `process`.
 
+You can omit `fit`. Fit and debias show the original Python help and progress messages. Use `fastaccord process --help` for the additional Rust options. If you omit `--log`, the two commands write to `main.log` and `main_debias.log` respectively. A failed task returns a nonzero exit code, even when other partitions have finished.
+
+With one worker, each penalty runs across all partitions before the next penalty starts. With multiple workers, the next penalty for a partition joins the queue when that partition finishes. Completion order and worker assignments can vary.
+
 - Each fit partition starts at the identity or a supplied checkpoint. Later penalties reuse its previous solution. Queued partitions share a 64 MiB sparse cache and reload larger solutions from their checkpoints. Each debias penalty starts from the same fitted rows.
 - Each checkpoint is a SciPy CSR archive named `<out_file>_<hash>_<penalty>_<label>.npz`. Debiased files end in `_debias.npz`. Checkpoints are replaced atomically.
 - `process` requires all rows. It merges each penalty's partitions and writes omega, the precision matrix (theta), upper-triangular partial correlations (pcor) and a CSV of BIC and extended pseudo-BIC scores. Use `--results-dir` to change the default `results/` directory.
@@ -78,8 +82,9 @@ cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked
 python tests/parity.py
+python tests/cli_parity.py
 ```
 
-The last command runs the Python solvers and Rust CLI on the same machine. It checks float32 and float64 results, compressed checkpoint bytes, warm starts, iteration limits, merged matrices, partial correlations and scores. Use `python tests/parity.py --cuda` on a CUDA host. Compare builds with matching Torch, hardware, NumPy, SciPy and zlib versions since kernels, reductions and archive bytes can vary across environments.
+The solver comparison checks float32 and float64 results, compressed checkpoint bytes, warm starts, iteration limits, merged matrices, partial correlations and scores. The CLI comparison runs both Python scripts against the Rust binary and checks help, logs, filenames and checkpoint bytes with one and two workers. Use `python tests/parity.py --cuda` on a CUDA host. Compare builds with matching Torch, hardware, NumPy, SciPy and zlib versions since kernels, reductions and archive bytes can vary across environments.
 
 For end-to-end CPU timings run `python tests/benchmark.py`. It runs both CLIs on the sample and four seeded matrices up to 512 × 4,096, including startup and checkpoint writes. Each case has a warmup followed by five timed runs per CLI in alternating order. The script reports medians and checks every archive byte for byte. Pass `--repeats N` to change the number of timed runs.

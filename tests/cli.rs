@@ -107,6 +107,16 @@ fn malformed_configs_and_missing_inputs_fail() -> Result<()> {
     let output = run(root, &["debias", "--config", "cfg.yaml"]);
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("resume_from_whole"));
+    // don't start a later penalty from scratch if the requested checkpoint is missing
+    config(
+        root,
+        "l12: ['0.4, 0.01', '0.35, 0.01']\nresume: missing_run",
+    )?;
+    let output = run(root, &["--config", "cfg.yaml"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("missing_run_"));
+    assert!(!root.join("out").exists());
+    assert!(root.join("main.log").is_file());
     Ok(())
 }
 

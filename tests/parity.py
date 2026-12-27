@@ -202,6 +202,19 @@ def suite(binary, root, double, cuda):
                          max_inner=0, max_round=2, l12=[0.2], total_device=1)
     check(binary, no_search, debias=True)
 
+    # exercise both sides of the 256 column cholesky cutoff on the same worker
+    data = root / f"cutoff{precision}.npy"
+    initial = root / f"cutoff{precision}.npz"
+    np.save(data, rng.standard_normal((64, 257)))
+    warm = np.eye(257)
+    warm[0, 1:256] = warm[1, 2:] = 0.02
+    warm[1, 0] = 0.02
+    sparse.save_npz(initial, sparse.csr_matrix(warm))
+    cutoff = settings(root, "cutoff" + precision, double, cuda, data_file=str(data),
+                      resume_from_whole=str(initial), row_max=2, row_divide=1,
+                      max_round=2, l12=[0.25], total_device=1)
+    check(binary, cutoff, debias=True)
+
     for dtype in (np.float16, np.bool_):
         data = root / f"{dtype.__name__}-{precision}.npy"
         values = rng.standard_normal((17, 21))
