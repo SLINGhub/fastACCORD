@@ -11,7 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 # numpy uses zlib for savez_compressed
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
-npyz = { version = "0.8.4", features = ["npz"] }
+npyz = { version = "0.8.4", features = ["npz", "half"] }
 num-traits = "0.2"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }

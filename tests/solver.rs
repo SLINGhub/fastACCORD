@@ -216,6 +216,24 @@ fn sparse_backtracking_and_proximal_step_follow_the_dense_formulas() -> Result<(
 }
 
 #[test]
+fn single_row_block_update_accepts_a_scalar_diagonal() -> Result<()> {
+    use fastaccord::{sparse, utils::lambda_mat};
+    let x = input();
+    let log = Logger::silent();
+    let cfg = settings();
+    let options = (x.kind(), x.device());
+    let w = Tensor::eye(4, options).narrow(0, 1, 1);
+    let indices = Tensor::from_slice(&[1_i64]);
+    let lambda = lambda_mat(&[0, 2, 4], 1..2, (0.2, 0.1), options)?;
+    let (expected, dual) = sparse::proxg_update_sp(&x, &w, &indices, &lambda, &cfg, &log, 0)?;
+    let (actual, d) =
+        sparse::proxg_update_sp(&x, &w, &indices.get(0), &lambda.get(0), &cfg, &log, 0)?;
+    assert!(actual.equal(&expected));
+    assert!(d.equal(&dual));
+    Ok(())
+}
+
+#[test]
 fn newton_batches_preserve_row_order_and_debias_support() -> Result<()> {
     let x = fastaccord::npy::read(std::path::Path::new("data_sample/X_100.npy"))?;
     let log = Logger::silent();

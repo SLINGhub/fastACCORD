@@ -184,6 +184,19 @@ def suite(binary, root, double, cuda):
                        max_round=5, rho=0.5, l12=[0.05, 0.2] if deb else ["0.4, 0.2", "0.2, 0.2"])
         check(binary, cfg, debias=deb)
 
+    no_search = settings(root, "no-search" + precision, double, cuda, data_file=str(data),
+                         resume_from_whole=str(initial), row_max=27, row_divide=1,
+                         max_inner=0, max_round=2, l12=[0.2], total_device=1)
+    check(binary, no_search, debias=True)
+
+    for dtype in (np.float16, np.bool_):
+        data = root / f"{dtype.__name__}-{precision}.npy"
+        values = rng.standard_normal((17, 21))
+        np.save(data, values.astype(dtype) if dtype == np.float16 else values > 0)
+        cfg = settings(root, data.stem, double, cuda, data_file=str(data),
+                       row_max=21, row_divide=1, l12=["0.28, 0.2"], total_device=1)
+        check(binary, cfg)
+
     # this crosses 8192 values and catches reductions that restart between buffers
     rng = np.random.default_rng(2223)
     large = settings(root, "score" + precision, double, cuda, row_max=51, row_divide=1, l12=["0.15, 0.01"])

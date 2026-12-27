@@ -37,6 +37,7 @@ fn load(path: &Path) -> Result<Tensor> {
 
     // map native float arrays once so all cpu workers can share the same pages
     let kind = match (dtype.type_char(), width) {
+        (TypeChar::Float, 2) => Some(Kind::Half),
         (TypeChar::Float, 4) => Some(Kind::Float),
         (TypeChar::Float, 8) => Some(Kind::Double),
         _ => None,
@@ -55,6 +56,8 @@ fn load(path: &Path) -> Result<Tensor> {
     } else {
         let npy = NpyFile::with_header(header, reader);
         match (dtype.type_char(), width) {
+            (TypeChar::Bool, 1) => Tensor::f_from_slice(&npy.into_vec::<bool>()?)?,
+            (TypeChar::Float, 2) => Tensor::f_from_slice(&npy.into_vec::<npyz::half::f16>()?)?,
             (TypeChar::Float, 4) => Tensor::f_from_slice(&npy.into_vec::<f32>()?)?,
             (TypeChar::Float, 8) => Tensor::f_from_slice(&npy.into_vec::<f64>()?)?,
             (TypeChar::Int, 1) => Tensor::f_from_slice(&npy.into_vec::<i8>()?)?,

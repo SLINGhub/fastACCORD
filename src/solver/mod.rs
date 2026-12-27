@@ -46,15 +46,15 @@ pub fn solve(
     omega: Option<Tensor>,
 ) -> Result<Solution> {
     let _guard = tch::no_grad_guard();
-    cfg.validate_solver()?;
+    cfg.validate_solver(penalty.mode())?;
     let (n, p) = x.size2()?;
     ensure!(
         n > 0 && !rows.is_empty() && rows.end <= p as usize,
         "invalid rows {rows:?} for {n} x {p} input"
     );
     ensure!(
-        matches!(x.kind(), Kind::Float | Kind::Double),
-        "expected float32 or float64 input"
+        !x.is_sparse() && matches!(x.kind(), Kind::Float | Kind::Double),
+        "expected dense float32 or float64 input"
     );
     let (l1, l2) = match penalty {
         Penalty::Fit(l1, l2) => (l1, l2),
@@ -81,8 +81,8 @@ pub fn solve(
                 m.size()
             );
             ensure!(
-                m.kind() == x.kind() && m.device() == x.device(),
-                "omega must match the dtype and device of x"
+                !m.is_sparse() && m.kind() == x.kind() && m.device() == x.device(),
+                "omega must be dense and match the dtype and device of x"
             );
             m
         }

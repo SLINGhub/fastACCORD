@@ -125,7 +125,7 @@ fn blocks(
     log: &Logger,
     round: Option<usize>,
 ) -> Result<(super::State, bool)> {
-    cfg.validate_solver()?;
+    cfg.validate_solver(crate::Mode::Fit)?;
     let (n, p) = x.size2()?;
     check(omega, lambda, diag)?;
     ensure!(
@@ -149,7 +149,15 @@ pub fn proxg_update_sp(
     log: &Logger,
     round: usize,
 ) -> Result<(Tensor, Tensor)> {
-    let (state, _) = blocks(x, omega, diag, lambda, cfg, log, Some(round))?;
+    let (state, _) = blocks(
+        x,
+        omega,
+        &diag.atleast_1d(),
+        &lambda.atleast_2d(),
+        cfg,
+        log,
+        Some(round),
+    )?;
     Ok((state.omega, state.d))
 }
 

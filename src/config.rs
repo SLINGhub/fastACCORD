@@ -20,6 +20,13 @@ pub enum Penalty {
 }
 
 impl Penalty {
+    pub(crate) fn mode(self) -> Mode {
+        match self {
+            Self::Fit(..) => Mode::Fit,
+            Self::Debias(_) => Mode::Debias,
+        }
+    }
+
     fn parse(value: &Value) -> Result<Self> {
         fn number(value: &Value) -> Result<f64> {
             match value {
@@ -208,25 +215,26 @@ impl Config {
                 _ => {}
             }
         }
-        self.validate_solver()
+        self.validate_solver(mode)
     }
 
-    pub(crate) fn validate_solver(&self) -> Result<()> {
-        ensure!(self.log_interval > 0, "log_interval must be positive");
-        ensure!(
-            self.max_inner > 0 || self.max_outer == 0,
-            "max_inner must be positive for proximal updates"
-        );
+    pub(crate) fn validate_solver(&self, mode: Mode) -> Result<()> {
         ensure!(self.eps.is_finite() && self.eps >= 0., "invalid eps");
-        ensure!(
-            self.tau_init.is_finite() && self.tau_init > 0.,
-            "invalid tau_init"
-        );
         ensure!(self.rho > 0. && self.rho <= 1., "invalid rho");
-        ensure!(
-            self.sigma.is_finite() && self.gamma.is_finite(),
-            "invalid sigma or gamma"
-        );
+        ensure!(self.sigma.is_finite(), "invalid sigma");
+        // debias can skip backtracking entirely and never enters the proximal loop
+        if mode == Mode::Fit {
+            ensure!(self.log_interval > 0, "log_interval must be positive");
+            ensure!(
+                self.max_inner > 0 || self.max_outer == 0,
+                "max_inner must be positive for proximal updates"
+            );
+            ensure!(
+                self.tau_init.is_finite() && self.tau_init > 0.,
+                "invalid tau_init"
+            );
+            ensure!(self.gamma.is_finite(), "invalid gamma");
+        }
         Ok(())
     }
 }
