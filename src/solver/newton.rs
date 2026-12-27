@@ -184,17 +184,22 @@ impl Problem<'_> {
         let diag = |x: &Tensor| x.diagonal(self.offset, 0, 1).index_select(0, rows);
         let (b, c) = coefficients(&(diag(&state.omega) + diag(&state.d)));
         let indices = Vec::<i64>::try_from(rows.to_device(Device::Cpu))?;
-        // leave room for blas on larger systems and skip the pool for small batches
+        // skip the pool for small batches and when the partitions already use all the threads
         const MIN_BATCH: usize = 12;
         let workers = self.cfg.total_device.min(self.cfg.row_divide).max(1);
-        let threads = if self.x.device() == Device::Cpu {
+        let lanes = if self.x.device() == Device::Cpu {
             (tch::get_num_threads() as usize / workers)
                 .min(indices.len() / MIN_BATCH)
                 .clamp(1, 4)
         } else {
             1
         };
-        let chunk = indices.len().div_ceil(threads);
+        // rows with more active columns take longer, leave a few extra chunks for rayon to pick up
+        let chunk = if lanes > 1 {
+            indices.len().div_ceil(lanes * 4).max(4)
+        } else {
+            indices.len()
+        };
         // batches read the same iterate and write disjoint row slices, then line search runs in row order
         let mut valid = vec![true; indices.len()];
         let batches = indices
@@ -223,7 +228,7 @@ impl Problem<'_> {
                     }),
                 }
             });
-        if threads == 1 {
+        if lanes == 1 {
             for batch in batches {
                 batch.propose()?;
             }
