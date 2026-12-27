@@ -44,7 +44,7 @@ target/release/fastaccord process --config cfg/config.yaml --run-hash HASH
 
 Use the hash printed by `fit` in place of `HASH`. Set `resume_from_whole` to the merged omega for the penalty you want to debias. Run `fastaccord debias --config cfg/config_debias.yaml`, then pass that run's hash, config and `--debiased` to `process`.
 
-- Each fit partition starts at the identity or a supplied checkpoint. Later penalties reuse that partition's previous solution in memory. Each debias penalty starts from the same fitted rows.
+- Each fit partition starts at the identity or a supplied checkpoint. Later penalties reuse its previous solution. Queued partitions share a 64 MiB sparse cache and reload larger solutions from their checkpoints. Each debias penalty starts from the same fitted rows.
 - Each checkpoint is a SciPy CSR archive named `<out_file>_<hash>_<penalty>_<label>.npz`. Debiased files end in `_debias.npz`. Checkpoints are replaced atomically.
 - `process` requires all rows. It merges each penalty's partitions and writes omega, the precision matrix (theta), upper-triangular partial correlations (pcor) and a CSV of BIC and extended pseudo-BIC scores. Use `--results-dir` to change the default `results/` directory.
 - Scoring uses the notebook's threshold of `1e-5` and gamma of `0.1`. The exported matrices retain small entries. The log reports the penalty index with minimum epBIC.

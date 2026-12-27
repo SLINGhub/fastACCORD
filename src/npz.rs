@@ -27,6 +27,18 @@ impl Matrix {
         }
     }
 
+    pub(crate) fn storage_bytes(&self) -> usize {
+        fn bytes<T>(m: &Csr<T>) -> usize {
+            m.data.capacity() * size_of::<T>()
+                + m.indices.capacity() * size_of::<u64>()
+                + m.indptr.capacity() * size_of::<usize>()
+        }
+        match self {
+            Self::F32(m) => bytes(m),
+            Self::F64(m) => bytes(m),
+        }
+    }
+
     pub fn from_tensor(t: &Tensor) -> Result<Self> {
         match t.kind() {
             Kind::Float => Ok(Self::F32(compress(t)?)),

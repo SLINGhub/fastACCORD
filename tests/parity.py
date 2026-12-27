@@ -64,29 +64,30 @@ def check(binary, cfg, debias=False):
     parts = partition_range(cfg["row_min"], cfg["row_max"], cfg["row_divide"])
     whole = sparse.load_npz(cfg["resume_from_whole"]) if cfg.get("resume_from_whole") else None
     unfinished = []
-    for task, part in enumerate(parts):
-        warm = None
-        if whole is not None:
-            warm = torch.from_numpy(whole[slice(*part)].toarray()).to(device=device, dtype=kind)
-        for i, penalty in enumerate(cfg["l12"]):
-            if i < cfg.get("l12_offset", 0):
-                continue
+    start = cfg.get("l12_offset", 0)
+    for i, penalty in enumerate(cfg["l12"]):
+        if i < start:
+            continue
+        for task, part in enumerate(parts):
+            label = task + cfg.get("label_offset", 0)
+            warm = None
+            if not debias and i > start:
+                path = oracle / f"Xout_{cfg['run_hash']}_{i - 1}_{label}.npz"
+                warm = torch.from_numpy(sparse.load_npz(path).toarray()).to(device=device, dtype=kind)
+            elif whole is not None:
+                warm = torch.from_numpy(whole[slice(*part)].toarray()).to(device=device, dtype=kind)
             solve = accord_snh_deb if debias else accord_snh
             value = penalty if debias else tuple(map(float, penalty.split(",")))
+            log.info(f"Task {task} - row size: {part[1] - part[0]}, starting from: {part[0]}")
             _, finished = solve(
                 x, value, ref, log, part, omega=warm, device=device,
-                penalty_idx=i, task_idx=task + cfg.get("label_offset", 0),
+                penalty_idx=i, task_idx=label,
             )
             if not finished:
-                unfinished.append(f"{task}-{i}")
-            if not debias and i + 1 < len(cfg["l12"]):
-                # the python cli reads the previous penalty back from its csr checkpoint
-                label = task + cfg.get("label_offset", 0)
-                path = oracle / f"Xout_{cfg['run_hash']}_{i}_{label}.npz"
-                warm = torch.from_numpy(sparse.load_npz(path).toarray()).to(device=device, dtype=kind)
+                unfinished.append((task, i))
     output = cli(binary, cfg, "debias" if debias else "fit")
     if unfinished:
-        assert output.splitlines()[-1].split("] ", 1)[1] == ", ".join(unfinished)
+        assert output.splitlines()[-1].split("] ", 1)[1] == ", ".join(f"{task}-{i}" for task, i in sorted(unfinished))
     else:
         assert "maximum loop" not in output
     expected = sorted(oracle.glob("*.npz"))
@@ -97,7 +98,7 @@ def check(binary, cfg, debias=False):
     if cfg["total_device"] == 1:
         lines = Path(cfg["log_file"] + "_0.log").read_text().splitlines()
         messages = [line.split("] ", 1)[1] for line in lines]
-        assert log.lines == [line for line in messages if not line.startswith("Task ")], root
+        assert log.lines == messages, root
     print(f"{root.name}  {len(expected)} identical archives")
 
 

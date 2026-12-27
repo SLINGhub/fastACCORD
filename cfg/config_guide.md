@@ -38,7 +38,7 @@ resume_from_whole: results/Xout_1af5_1_omega.npz
 | `row_min`, `row_max` | Solve rows in `[row_min, row_max)`. Set these to `0` and `p` to fit the full matrix. |
 | `row_divide` | Number of partitions. For 10 rows and 3 partitions the sizes are 4, 3 and 3. Increasing the count reduces the dense working set per partition. |
 | `total_device` | Number of concurrent partition workers, capped at the partition count. CPU workers share the input. With CUDA, each worker uses its own visible device. |
-| `CUDA` | Use CUDA when available. The CLI logs a CPU fallback when CUDA is unavailable and reports a device-count error if too few GPUs are visible. |
+| `CUDA` | Use CUDA when available. The CLI falls back to CPU silently and reports a device-count error if too few GPUs are visible. |
 | `float64` | Use float64 when true and float32 otherwise. Input and warm starts are converted to this precision. |
 | `label_offset` | Added to partition indices in checkpoint names, including the names used for resume. The numerical row range still comes from `row_min` and `row_max`. |
 

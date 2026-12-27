@@ -1,6 +1,7 @@
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::thread;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -91,8 +92,6 @@ pub fn run(cfg: &Config, mode: Mode, main: &Logger) -> Result<RunSummary> {
             "requested {workers} workers but only {} CUDA devices are visible",
             Cuda::device_count()
         );
-    } else if cfg.cuda {
-        main.info("CUDA unavailable, using CPU")?;
     }
     main.info(format_args!(
         "Start Time: {}",
@@ -131,6 +130,13 @@ pub fn run(cfg: &Config, mode: Mode, main: &Logger) -> Result<RunSummary> {
         );
     }
 
+    let pending = (0..parts.len())
+        .map(|partition| Task {
+            partition,
+            penalty: cfg.l12_offset,
+            previous: None,
+        })
+        .collect();
     let job = Job {
         cfg,
         mode,
@@ -138,7 +144,7 @@ pub fn run(cfg: &Config, mode: Mode, main: &Logger) -> Result<RunSummary> {
         main,
         parts,
         whole,
-        next: AtomicUsize::new(0),
+        pending: Mutex::new(pending),
     };
     let job = &job;
     let mut unfinished = thread::scope(|scope| -> Result<Vec<_>> {
@@ -187,6 +193,12 @@ pub fn run(cfg: &Config, mode: Mode, main: &Logger) -> Result<RunSummary> {
     })
 }
 
+struct Task {
+    partition: usize,
+    penalty: usize,
+    previous: Option<Matrix>,
+}
+
 struct Job<'a> {
     cfg: &'a Config,
     mode: Mode,
@@ -194,56 +206,81 @@ struct Job<'a> {
     main: &'a Logger,
     parts: Vec<Range<usize>>,
     whole: Option<WarmStart>,
-    next: AtomicUsize,
+    pending: Mutex<VecDeque<Task>>,
 }
 
 impl Job<'_> {
+    fn queue(&self) -> Result<std::sync::MutexGuard<'_, VecDeque<Task>>> {
+        self.pending
+            .lock()
+            .map_err(|_| anyhow!("task queue lock poisoned"))
+    }
+
     fn worker(&self, rank: usize, x: &Tensor) -> Result<Vec<(usize, usize)>> {
         let cfg = self.cfg;
         let log = Logger::worker(&cfg.log_file, rank)?;
         let mut unfinished = Vec::new();
         loop {
-            let task = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(part) = self.parts.get(task) else {
+            let next = self.queue()?.pop_front();
+            let Some(next) = next else {
                 break;
             };
-            let mut warm = self
-                .start(task, part.clone(), x)
+            let (task, i) = (next.partition, next.penalty);
+            let part = self.parts[task].clone();
+            let start = self
+                .start(next, x)
                 .with_context(|| format!("starting task {task}"))?;
-            for i in cfg.l12_offset..cfg.l12.len() {
-                log.info(format_args!(
-                    "Task {task} - row size: {}, starting from: {}",
-                    part.len(),
-                    part.start
-                ))?;
-                // fit continues the last penalty in memory, debias always starts from the same fitted rows
-                let start = match self.mode {
-                    Mode::Fit => warm.take(),
-                    Mode::Debias => warm.as_ref().map(Tensor::shallow_clone),
-                };
-                let result = solve(x, cfg.l12[i], cfg, &log, part.clone(), start)
-                    .with_context(|| format!("task {i}-{task} failed on worker {rank}"))?;
-                log.info("Saving Results")?;
-                let path = checkpoint(cfg, self.hash, i, task, self.mode);
-                Matrix::from_tensor(&result.omega)?.save(&path)?;
-                log.info("Saving Complete!")?;
-                if self.mode == Mode::Fit && i + 1 < cfg.l12.len() {
-                    // later penalties reload a csr checkpoint in python, even if the first was csc
-                    warm = Some(result.omega.contiguous());
-                }
-                if !result.finished {
-                    unfinished.push((task, i));
-                }
-                self.main
-                    .info(format_args!("Task {i}-{task} Completed [{rank}]"))?;
+            log.info(format_args!(
+                "Task {task} - row size: {}, starting from: {}",
+                part.len(),
+                part.start
+            ))?;
+            let result = solve(x, cfg.l12[i], cfg, &log, part, start)
+                .with_context(|| format!("task {i}-{task} failed on worker {rank}"))?;
+            log.info("Saving Results")?;
+            let matrix = Matrix::from_tensor(&result.omega)?;
+            matrix.save(&checkpoint(cfg, self.hash, i, task, self.mode))?;
+            log.info("Saving Complete!")?;
+            if !result.finished {
+                unfinished.push((task, i));
+            }
+            self.main
+                .info(format_args!("Task {i}-{task} Completed [{rank}]"))?;
+
+            // python queues the next penalty behind the other partitions as each task finishes
+            if i + 1 < cfg.l12.len() {
+                // bound the combined cache, larger warm starts can use the checkpoint we just wrote
+                const CACHE_BYTES: usize = 64 * 1024 * 1024;
+                let keep = self.mode == Mode::Fit
+                    && matrix.storage_bytes() <= CACHE_BYTES / self.parts.len();
+                self.queue()?.push_back(Task {
+                    partition: task,
+                    penalty: i + 1,
+                    previous: keep.then_some(matrix),
+                });
             }
         }
         Ok(unfinished)
     }
 
-    fn start(&self, task: usize, part: Range<usize>, x: &Tensor) -> Result<Option<Tensor>> {
+    fn start(&self, next: Task, x: &Tensor) -> Result<Option<Tensor>> {
+        let task = next.partition;
+        let part = self.parts[task].clone();
         let cfg = self.cfg;
-        let omega = if let Some(whole) = &self.whole {
+        // only fit continues from a previous penalty, debias always uses the same fitted rows
+        let omega = if self.mode == Mode::Fit && next.penalty > cfg.l12_offset {
+            let matrix = match next.previous {
+                Some(matrix) => matrix,
+                None => crate::npz::read(&checkpoint(
+                    cfg,
+                    self.hash,
+                    next.penalty - 1,
+                    task,
+                    self.mode,
+                ))?,
+            };
+            matrix.rows(0..part.len())?
+        } else if let Some(whole) = &self.whole {
             whole.rows(part)?
         } else if let Some(prefix) = &cfg.resume {
             let path = resume_path(prefix, cfg.l12_offset, task + cfg.label_offset);
@@ -264,6 +301,38 @@ impl Job<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warm_start_can_fall_back_to_the_saved_partition() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = Config {
+            out_file: dir.path().join("Xout"),
+            label_offset: 7,
+            ..Config::default()
+        };
+        let job = Job {
+            cfg: &cfg,
+            mode: Mode::Fit,
+            hash: "test",
+            main: &Logger::silent(),
+            parts: vec![0..2, 2..4],
+            whole: None,
+            pending: Mutex::default(),
+        };
+        let x = Tensor::eye(4, (Kind::Double, Device::Cpu));
+        let omega = x.narrow(0, 2, 2);
+        let matrix = Matrix::from_tensor(&omega)?;
+        matrix.save(&dir.path().join("Xout_test_1_8.npz"))?;
+        for previous in [None, Some(matrix)] {
+            let task = Task {
+                partition: 1,
+                penalty: 2,
+                previous,
+            };
+            assert!(job.start(task, &x)?.unwrap().equal(&omega));
+        }
+        Ok(())
+    }
 
     #[test]
     fn resume_uses_the_previous_penalty_and_global_label() -> Result<()> {

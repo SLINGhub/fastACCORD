@@ -162,7 +162,13 @@ fn partitioned_fit_and_resume() -> Result<()> {
     );
     assert!(output.status.success(), "{output:?}");
     if cpu_only {
-        assert!(String::from_utf8(output.stdout)?.contains("CUDA unavailable, using CPU"));
+        assert!(
+            String::from_utf8(output.stdout)?
+                .lines()
+                .next()
+                .unwrap()
+                .contains("] Start Time: ")
+        );
     }
     for label in 7..10 {
         let expected = fs::read(root.join(format!("out/Xout_fix1_1_{label}.npz")))?;
