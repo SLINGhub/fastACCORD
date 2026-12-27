@@ -117,7 +117,10 @@ struct State {
 
 impl State {
     fn new(x: &Tensor, omega: Tensor, l2: f64) -> Self {
-        let d = (-omega.matmul(&x.tr())).matmul(x) / x.size()[0] - &omega * l2;
+        let d = (-omega.matmul(&x.tr()))
+            .matmul(x)
+            .g_div_scalar_(x.size()[0])
+            .g_sub_(&(&omega * l2));
         Self { omega, d }
     }
 
@@ -150,8 +153,10 @@ impl State {
     }
 }
 
-fn threshold(x: &Tensor, lambda: f64) -> Tensor {
-    x.sign() * (x.abs() - lambda).clamp_min(0.)
+fn threshold(mut x: Tensor, lambda: f64) -> Tensor {
+    // x is a temporary, reuse its storage for the magnitude and the thresholded result
+    let sign = x.sign();
+    x.abs_().g_sub_scalar_(lambda).clamp_min_(0.).g_mul_(&sign)
 }
 
 fn nonzero(mask: &Tensor) -> Tensor {
@@ -172,7 +177,7 @@ fn residual_norm(state: &State, diag: &Tensor, mut residual: Tensor) -> Tensor {
     let v = state.d.gather(1, &columns, false);
     let _ = residual.scatter_(1, &columns, &diagonal_residual(&w, &v));
     residual
-        .square()
+        .square_()
         .sum_dim_intlist(1, false, state.omega.kind())
         / 2.
 }
@@ -181,7 +186,7 @@ impl Problem<'_> {
     fn f2(&self, state: &State, diag: &Tensor) -> Tensor {
         let State { omega, d } = state;
         let residual = match self.penalty {
-            Penalty::Fit(l1, _) => omega - threshold(&(omega + d), l1),
+            Penalty::Fit(l1, _) => omega - threshold(omega + d, l1),
             Penalty::Debias(_) => (-d).where_scalarother(&omega.abs().gt(self.cfg.eps), 0.),
         };
         residual_norm(state, diag, residual)

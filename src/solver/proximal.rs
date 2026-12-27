@@ -10,7 +10,7 @@ pub(super) enum Weights<'a> {
 }
 
 impl Weights<'_> {
-    fn shrink(self, x: &Tensor, tau: f64) -> Tensor {
+    fn shrink(self, x: Tensor, tau: f64) -> Tensor {
         match self {
             Self::Uniform(l1, _) => threshold(x, l1 * tau),
             Self::Blocks(lambda) => x.sign() * (x.abs() - lambda * tau).clamp_min(0.),
@@ -18,16 +18,16 @@ impl Weights<'_> {
     }
 
     fn merit(self, state: &State, diag: &Tensor) -> Tensor {
-        let residual = &state.omega - self.shrink(&(&state.omega + &state.d), 1.);
+        let residual = &state.omega - self.shrink(&state.omega + &state.d, 1.);
         residual_norm(state, diag, residual)
     }
 
     fn dual(self, y: &Tensor, x: &Tensor, omega: &Tensor) -> Tensor {
-        let grad = y.matmul(x) / x.size()[0];
-        match self {
-            Self::Uniform(_, l2) => -(grad + omega * l2),
-            Self::Blocks(_) => -grad,
+        let mut grad = y.matmul(x).g_div_scalar_(x.size()[0]);
+        if let Self::Uniform(_, l2) = self {
+            let _ = grad.g_add_(&(omega * l2));
         }
+        grad.neg_()
     }
 
     fn smooth(self, y: &Tensor, omega: &Tensor, n: i64) -> Tensor {
@@ -86,6 +86,7 @@ pub(super) fn iterate(
         d: weights.dual(&y, x, &omega),
         omega,
     };
+    drop(y);
     let initial = match (round, weights) {
         (None, _) => None,
         (Some(i), Weights::Blocks(lambda)) => Some((
@@ -106,12 +107,13 @@ pub(super) fn iterate(
     for i in 0..cfg.max_outer {
         let mut tau = cfg.tau_init;
         let mut j = 0;
-        let grad = -&old.d;
+        // the next iterate replaces the dual, so we can use it for the gradient here
+        let grad = old.d.neg_();
         let (omega, y, next_g, q) = loop {
             let forward = &old.omega - &grad * tau;
             let w = forward.gather(1, &columns, false);
             let diagonal = (&w + (w.square() + 4. * tau).sqrt()) * 0.5;
-            let mut trial = weights.shrink(&forward, tau);
+            let mut trial = weights.shrink(forward, tau);
             let _ = trial.scatter_(1, &columns, &diagonal);
             let y = trial.matmul(&x.tr());
             let next_g = weights.smooth(&y, &trial, n);
