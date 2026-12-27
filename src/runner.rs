@@ -8,9 +8,9 @@ use chrono::Local;
 use tch::{Cuda, Device, Kind, Tensor};
 use uuid::Uuid;
 
-use crate::npz::Matrix;
+use crate::npz::{Matrix, WarmStart};
 use crate::utils::partition_range;
-use crate::{Config, Logger, Mode, Penalty, npy, npz, solve};
+use crate::{Config, Logger, Mode, Penalty, npy, solve};
 
 #[derive(Debug)]
 pub struct RunSummary {
@@ -121,7 +121,7 @@ pub fn run(cfg: &Config, mode: Mode, main: &Logger) -> Result<RunSummary> {
         Mode::Fit if cfg.resume.is_some() => None,
         Mode::Fit => cfg.resume_from_whole.as_deref(),
     }
-    .map(npz::read)
+    .map(WarmStart::read)
     .transpose()?;
     if let Some(m) = &whole {
         ensure!(
@@ -193,7 +193,7 @@ struct Job<'a> {
     hash: &'a str,
     main: &'a Logger,
     parts: Vec<Range<usize>>,
-    whole: Option<Matrix>,
+    whole: Option<WarmStart>,
     next: AtomicUsize,
 }
 
@@ -227,8 +227,9 @@ impl Job<'_> {
                 let path = checkpoint(cfg, self.hash, i, task, self.mode);
                 Matrix::from_tensor(&result.omega)?.save(&path)?;
                 log.info("Saving Complete!")?;
-                if self.mode == Mode::Fit {
-                    warm = Some(result.omega);
+                if self.mode == Mode::Fit && i + 1 < cfg.l12.len() {
+                    // later penalties reload a csr checkpoint in python, even if the first was csc
+                    warm = Some(result.omega.contiguous());
                 }
                 if !result.finished {
                     unfinished.push((task, i));
@@ -246,7 +247,7 @@ impl Job<'_> {
             whole.rows(part)?
         } else if let Some(prefix) = &cfg.resume {
             let path = resume_path(prefix, cfg.l12_offset, task + cfg.label_offset);
-            let chunk = npz::read(&path)?;
+            let chunk = WarmStart::read(&path)?;
             ensure!(
                 chunk.shape() == [part.len() as u64, x.size()[1] as u64],
                 "wrong partition shape in {}",

@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use npyz::npz::NpzArchive;
 use npyz::sparse::Sparse;
-use npyz::{DType, TypeChar};
+use npyz::{DType, Order, TypeChar};
 use tch::{Device, Kind, Tensor, kind::Element};
 
 pub use npyz::sparse::Csr;
@@ -36,14 +36,18 @@ impl Matrix {
     }
 
     pub fn rows(&self, rows: Range<usize>) -> Result<Tensor> {
+        self.dense(rows, Order::C)
+    }
+
+    fn dense(&self, rows: Range<usize>, order: Order) -> Result<Tensor> {
         ensure!(
             !rows.is_empty() && rows.end <= self.shape()[0] as usize,
             "invalid row slice {rows:?} for shape {:?}",
             self.shape()
         );
         match self {
-            Self::F32(m) => expand(m, rows),
-            Self::F64(m) => expand(m, rows),
+            Self::F32(m) => expand(m, rows, order),
+            Self::F64(m) => expand(m, rows, order),
         }
     }
 
@@ -89,30 +93,68 @@ fn compress<T: Element + Copy + PartialEq>(t: &Tensor) -> Result<Csr<T>> {
     Ok(matrix)
 }
 
-fn expand<T: Element>(m: &Csr<T>, rows: Range<usize>) -> Result<Tensor> {
-    let cols = m.shape[1] as i64;
-    let span = m.indptr[rows.start]..m.indptr[rows.end];
-    let out = Tensor::f_zeros([rows.len() as i64, cols], (T::KIND, Device::Cpu))?;
+fn expand<T: Element>(m: &Csr<T>, rows: Range<usize>, order: Order) -> Result<Tensor> {
+    let cols = i64::try_from(m.shape[1])?;
+    let count = i64::try_from(rows.len())?;
+    let len = count
+        .checked_mul(cols)
+        .context("dense partition size overflow")?;
+    let ptr = m
+        .indptr
+        .get(rows.start..=rows.end)
+        .context("missing csr row pointers")?;
+    let span = ptr[0]..ptr[rows.len()];
+    ensure!(
+        ptr.is_sorted() && span.end <= m.data.len() && span.end <= m.indices.len(),
+        "invalid csr row pointers"
+    );
+    let mut out = Tensor::f_zeros([len], (T::KIND, Device::Cpu))?;
     let mut positions = Vec::with_capacity(span.len());
-    for (local, row) in rows.enumerate() {
-        for &col in &m.indices[m.indptr[row]..m.indptr[row + 1]] {
-            positions.push(local as i64 * cols + col as i64);
+    for (i, pair) in ptr.windows(2).enumerate() {
+        for &col in &m.indices[pair[0]..pair[1]] {
+            ensure!(col < m.shape[1], "csr column out of bounds");
+            positions.push(match order {
+                Order::C => i as i64 * cols + col as i64,
+                Order::Fortran => col as i64 * count + i as i64,
+            });
         }
     }
     // scipy adds repeated coordinates in the stored dtype before the precision conversion
-    let _ = out.view([-1]).f_index_add_(
+    let _ = out.f_index_add_(
         0,
         &Tensor::f_from_slice(&positions)?,
         &Tensor::f_from_slice(&m.data[span])?,
     )?;
-    Ok(out)
+    Ok(match order {
+        Order::C => out.view([count, cols]),
+        Order::Fortran => out.view([cols, count]).tr(),
+    })
+}
+
+pub(crate) struct WarmStart {
+    matrix: Matrix,
+    order: Order,
+}
+
+impl WarmStart {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
+        read_archive(path).with_context(|| format!("reading sparse matrix {}", path.display()))
+    }
+
+    pub(crate) fn shape(&self) -> [u64; 2] {
+        self.matrix.shape()
+    }
+
+    pub(crate) fn rows(&self, rows: Range<usize>) -> Result<Tensor> {
+        self.matrix.dense(rows, self.order)
+    }
 }
 
 pub fn read(path: &Path) -> Result<Matrix> {
-    read_archive(path).with_context(|| format!("reading sparse matrix {}", path.display()))
+    Ok(WarmStart::read(path)?.matrix)
 }
 
-fn read_archive(path: &Path) -> Result<Matrix> {
+fn read_archive(path: &Path) -> Result<WarmStart> {
     let mut archive = NpzArchive::open(path)?;
     let dtype = archive
         .by_name("data")?
@@ -122,10 +164,26 @@ fn read_archive(path: &Path) -> Result<Matrix> {
         bail!("expected a real numeric matrix")
     };
     match (ty.type_char(), ty.size_field()) {
-        (TypeChar::Float, 4) => Ok(Matrix::F32(to_csr(Sparse::<f32>::from_npz(&mut archive)?)?)),
-        (TypeChar::Float, 8) => Ok(Matrix::F64(to_csr(Sparse::<f64>::from_npz(&mut archive)?)?)),
+        (TypeChar::Float, 4) => from_sparse(Sparse::<f32>::from_npz(&mut archive)?, Matrix::F32),
+        (TypeChar::Float, 8) => from_sparse(Sparse::<f64>::from_npz(&mut archive)?, Matrix::F64),
         _ => bail!("unsupported sparse dtype {ty}"),
     }
+}
+
+fn from_sparse<T: Copy + Default>(
+    sparse: Sparse<T>,
+    wrap: fn(Csr<T>) -> Matrix,
+) -> Result<WarmStart> {
+    // scipy expands csc in column order, changing the strides can change the first matrix product
+    let order = if matches!(sparse, Sparse::Csc(_)) {
+        Order::Fortran
+    } else {
+        Order::C
+    };
+    Ok(WarmStart {
+        matrix: wrap(to_csr(sparse)?),
+        order,
+    })
 }
 
 fn to_csr<T: Copy + Default>(sparse: Sparse<T>) -> Result<Csr<T>> {
@@ -280,6 +338,24 @@ mod tests {
         m.indptr[1] = 0;
         m.indices[0] = 2;
         assert!(validate(&m).is_err());
+    }
+
+    #[test]
+    fn csc_slices_keep_column_major_strides() -> Result<()> {
+        let m = npyz::sparse::Csc {
+            shape: [4, 3],
+            indptr: vec![0, 2, 2, 3],
+            indices: vec![2, 1, 1],
+            data: vec![3., 4., 5.],
+        };
+        let start = from_sparse(Sparse::Csc(m), Matrix::F32)?;
+        let rows = start.rows(1..3)?;
+        assert_eq!(rows.stride(), [1, 2]);
+        assert_eq!(
+            Vec::<f32>::try_from(rows.flatten(0, -1))?,
+            [4., 0., 5., 3., 0., 0.]
+        );
+        Ok(())
     }
 
     #[test]

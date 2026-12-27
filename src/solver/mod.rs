@@ -133,7 +133,10 @@ impl State {
 
     fn select(&self, rows: &Tensor) -> Self {
         // masks always return sorted, unique rows, so a full selection can share both tensors
-        if rows.numel() == self.omega.size()[0] as usize {
+        if rows.numel() == self.omega.size()[0] as usize
+            && self.omega.is_contiguous()
+            && self.d.is_contiguous()
+        {
             return self.shallow_clone();
         }
         Self {

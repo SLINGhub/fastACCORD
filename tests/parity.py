@@ -72,14 +72,17 @@ def check(binary, cfg, debias=False):
                 continue
             solve = accord_snh_deb if debias else accord_snh
             value = penalty if debias else tuple(map(float, penalty.split(",")))
-            result, finished = solve(
+            _, finished = solve(
                 x, value, ref, log, part, omega=warm, device=device,
                 penalty_idx=i, task_idx=task + cfg.get("label_offset", 0),
             )
             if not finished:
                 unfinished.append(f"{task}-{i}")
-            if not debias:
-                warm = result
+            if not debias and i + 1 < len(cfg["l12"]):
+                # the python cli reads the previous penalty back from its csr checkpoint
+                label = task + cfg.get("label_offset", 0)
+                path = oracle / f"Xout_{cfg['run_hash']}_{i}_{label}.npz"
+                warm = torch.from_numpy(sparse.load_npz(path).toarray()).to(device=device, dtype=kind)
     output = cli(binary, cfg, "debias" if debias else "fit")
     if unfinished:
         assert output.splitlines()[-1].split("] ", 1)[1] == ", ".join(unfinished)
@@ -165,6 +168,21 @@ def suite(binary, root, double, cuda):
                       l12=[0.01, 0.1], resume_from_whole=str(whole))
     check(binary, debias, debias=True)
     process(binary, debias, debias=True)
+
+    # scipy expands csc rows in fortran order, even on a partial warm start
+    rng = np.random.default_rng(0)
+    data = root / f"csc{precision}.npy"
+    initial = root / f"csc{precision}.npz"
+    np.save(data, rng.standard_normal((7, 27)))
+    w = rng.standard_normal((27, 27)) * 0.25 * (rng.random((27, 27)) < 0.3)
+    np.fill_diagonal(w, rng.uniform(0.1, 1.75, 27))
+    sparse.save_npz(initial, sparse.csc_matrix(w), compressed=False)
+    for deb in (False, True):
+        cfg = settings(root, ("csc-debias" if deb else "csc-fit") + precision, double, cuda,
+                       data_file=str(data), resume_from_whole=str(initial),
+                       row_min=3, row_max=21, row_divide=1, total_device=1,
+                       max_round=5, rho=0.5, l12=[0.05, 0.2] if deb else ["0.4, 0.2", "0.2, 0.2"])
+        check(binary, cfg, debias=deb)
 
     # this crosses 8192 values and catches reductions that restart between buffers
     rng = np.random.default_rng(2223)
