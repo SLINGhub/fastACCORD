@@ -1,4 +1,7 @@
+mod reference;
 mod score;
+
+pub use reference::read_reference;
 
 use std::fs;
 use std::io::Write;
@@ -150,7 +153,13 @@ fn merge(cfg: &Config, mode: Mode, hash: &str, i: usize) -> Result<Matrix> {
     result.context("no partitions to merge")
 }
 
-pub fn run(cfg: &Config, mode: Mode, results: &Path, log: &Logger) -> Result<Vec<Score>> {
+pub fn run(
+    cfg: &Config,
+    mode: Mode,
+    results: &Path,
+    reference: Option<&Path>,
+    log: &Logger,
+) -> Result<Vec<Score>> {
     cfg.validate(mode)?;
     let hash = run_hash(cfg, false)?;
     let x = npy::read(&cfg.data_file)?;
@@ -164,6 +173,18 @@ pub fn run(cfg: &Config, mode: Mode, results: &Path, log: &Logger) -> Result<Vec
     fs::create_dir_all(results)?;
     let base = results.join(cfg.out_file.file_name().context("missing output name")?);
     let suffix = if mode == Mode::Debias { "_debias" } else { "" };
+    if let Some(path) = reference {
+        let theta = read_reference(path, p as usize)?;
+        let pcor = theta_to_pcor(&theta)?;
+        npz::write(
+            &append(&base, &format!("_{hash}_reference_theta.npz")),
+            &theta,
+        )?;
+        npz::write(
+            &append(&base, &format!("_{hash}_reference_pcor.npz")),
+            &pcor,
+        )?;
+    }
     let mut scores = Vec::new();
     let mut csv = tempfile::NamedTempFile::new_in(results)?;
     writeln!(csv, "penalty_idx,num_params,bic,epbic")?;

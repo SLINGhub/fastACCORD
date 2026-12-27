@@ -10,6 +10,7 @@ import tempfile
 
 import numpy as np
 from scipy import sparse
+from scipy.io import mmread
 import torch
 import yaml
 
@@ -100,15 +101,26 @@ def check(binary, cfg, debias=False):
     print(f"{root.name}  {len(expected)} identical archives")
 
 
-def process(binary, cfg, debias=False):
+def process(binary, cfg, debias=False, reference_path=None):
     base = Path(cfg["out_file"]).parent
     results = base / "results"
     suffix = "_debias" if debias else ""
     args = ["--results-dir", results]
     if debias:
         args.append("--debiased")
+    if reference_path is not None:
+        args.extend(["--reference", reference_path])
     output = cli(binary, cfg, "process", *args)
     prefix = f"Xout_{cfg['run_hash']}"
+    if reference_path is not None:
+        reference = mmread(reference_path, spmatrix=True).tocsr()
+        s = sparse.diags(1 / np.sqrt(reference.diagonal()))
+        pcor = -s @ reference @ s
+        pcor.setdiag(1)
+        for key, expected in [("theta", reference), ("pcor", sparse.triu(pcor).tocsr())]:
+            path = f"{prefix}_reference_{key}.npz"
+            sparse.save_npz(base / "python" / path, sparse.csr_matrix(expected))
+            compare(base / "python" / path, results / path)
     with (results / f"{prefix}_scores{suffix}.csv").open() as file:
         scores = list(csv.DictReader(file))
     x = np.load(cfg["data_file"])
@@ -167,7 +179,7 @@ def suite(binary, root, double, cuda):
     debias = settings(root, "debias" + precision, double, cuda,
                       l12=[0.01, 0.1], resume_from_whole=str(whole))
     check(binary, debias, debias=True)
-    process(binary, debias, debias=True)
+    process(binary, debias, debias=True, reference_path=ROOT / "data_sample/P_100.mtx")
 
     # scipy expands csc rows in fortran order, even on a partial warm start
     rng = np.random.default_rng(0)

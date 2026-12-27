@@ -9,7 +9,7 @@ pub enum Command {
     Fit,
     #[value(help = "Debias fitted precision matrices")]
     Debias,
-    #[value(help = "Merge partitions and compute precision, partial correlations and eBIC")]
+    #[value(help = "Merge partitions and compute precision, partial correlations and epBIC")]
     Process,
 }
 
@@ -39,6 +39,13 @@ pub struct Args {
         help = "Directory for processed outputs"
     )]
     pub results_dir: PathBuf,
+
+    #[arg(
+        long,
+        value_name = "MTX",
+        help = "Also process a reference precision matrix in Matrix Market format"
+    )]
+    pub reference: Option<PathBuf>,
 
     #[arg(long, help = "Process debiased outputs")]
     pub debiased: bool,
