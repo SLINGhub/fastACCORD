@@ -1,4 +1,5 @@
 mod archive;
+mod coo;
 
 use std::fs;
 use std::ops::Range;
@@ -55,6 +56,9 @@ impl Matrix {
 }
 
 fn compress<T: Element + Copy + PartialEq>(t: &Tensor) -> Result<Csr<T>> {
+    if t.is_sparse() {
+        return coo::from_coo(t);
+    }
     let (rows, cols) = t.size2()?;
     ensure!(rows > 0 && cols > 0, "cannot save an empty partition");
     let (rows, cols) = (rows as usize, cols as usize);

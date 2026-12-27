@@ -1,5 +1,6 @@
 mod newton;
 mod proximal;
+pub mod sparse;
 
 use std::ops::Range;
 
@@ -145,19 +146,29 @@ fn sum(x: &Tensor) -> f64 {
     x.sum(x.kind()).double_value(&[])
 }
 
+fn diagonal_residual(w: &Tensor, v: &Tensor) -> Tensor {
+    (w - v - ((w + v).square() + 4.).sqrt()) / 2.
+}
+
+fn residual_norm(state: &State, diag: &Tensor, mut residual: Tensor) -> Tensor {
+    let columns = diag.unsqueeze(1);
+    let w = state.omega.gather(1, &columns, false);
+    let v = state.d.gather(1, &columns, false);
+    let _ = residual.scatter_(1, &columns, &diagonal_residual(&w, &v));
+    residual
+        .square()
+        .sum_dim_intlist(1, false, state.omega.kind())
+        / 2.
+}
+
 impl Problem<'_> {
     fn f2(&self, state: &State, diag: &Tensor) -> Tensor {
         let State { omega, d } = state;
-        let columns = diag.unsqueeze(1);
-        let w = omega.gather(1, &columns, false);
-        let v = d.gather(1, &columns, false);
-        let prox_log = (&w - &v - ((w + v).square() + 4.).sqrt()) / 2.;
-        let mut residual = match self.penalty {
+        let residual = match self.penalty {
             Penalty::Fit(l1, _) => omega - threshold(&(omega + d), l1),
             Penalty::Debias(_) => (-d).where_scalarother(&omega.abs().gt(self.cfg.eps), 0.),
         };
-        let _ = residual.scatter_(1, &columns, &prox_log);
-        residual.square().sum_dim_intlist(1, false, omega.kind()) / 2.
+        residual_norm(state, diag, residual)
     }
 
     fn fit(&self, omega: Tensor, l1: f64, l2: f64) -> Result<Solution> {

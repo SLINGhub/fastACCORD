@@ -132,3 +132,85 @@ fn invalid_warm_starts_return_errors() {
     );
     assert!(accord_snh_deb(&input(), 0.01, &settings(), &log, 1..3, zero).is_err());
 }
+
+#[test]
+fn block_penalty_residual_and_accord_update_match_python() -> Result<()> {
+    use fastaccord::{sparse, utils::lambda_mat};
+    let x = input();
+    let options = (x.kind(), x.device());
+    let w = Tensor::eye(4, options).narrow(0, 1, 2);
+    let diag = Tensor::from_slice(&[1_i64, 2]);
+    let d = -w.matmul(&x.tr()).matmul(&x) / 5;
+    let lambda = lambda_mat(&[0, 2, 4], 1..3, (0.2, 0.1), options)?;
+    let cfg = Config {
+        max_inner: 2,
+        max_outer: 3,
+        ..settings()
+    };
+    let coo = w.f_to_sparse_sparse_dim(2)?;
+    let residual = sparse::obj_f2_sp(&coo, &d, &lambda, &diag)?;
+    let expected = Tensor::from_slice(&[1.254513681676702_f64, 0.42294901687515774]);
+    assert!(residual.allclose(&expected, 0., 1e-14, false));
+    let fit = sparse::accord_update_sp(&x, &w, &diag, &lambda, &cfg, &Logger::silent())?;
+    assert!(!fit.finished);
+    check_matrix(
+        &fit.omega,
+        [
+            [
+                0.,
+                0.9963502341431881,
+                0.00976811904527583,
+                0.029178317454068882,
+            ],
+            [
+                -0.005812399960007999,
+                0.009778599940011998,
+                0.9805859741257208,
+                -0.011492799920015997,
+            ],
+        ],
+    );
+    Ok(())
+}
+
+#[test]
+fn sparse_backtracking_and_proximal_step_follow_the_dense_formulas() -> Result<()> {
+    use fastaccord::{sparse, utils::lambda_mat};
+    let x = input();
+    let options = (x.kind(), x.device());
+    let w = Tensor::eye(4, options).narrow(0, 1, 2);
+    let diag = Tensor::from_slice(&[1_i64, 2]);
+    let d = -w.matmul(&x.tr()).matmul(&x) / 5;
+    let lambda = lambda_mat(&[0, 2, 4], 1..3, (0.2, 0.1), options)?;
+    let cfg = Config {
+        max_inner: 2,
+        max_outer: 3,
+        gamma: 1.,
+        ..settings()
+    };
+    let coo = w.f_to_sparse_sparse_dim(2)?;
+    let (f2, after, _) =
+        sparse::backtrack_line_search_sp((&coo, &d), (&(&coo * 5.), &d), &lambda, &diag, &cfg)?;
+    assert!(
+        after
+            .to_dense(None, false)
+            .allclose(&(&w * 1.36), 0., 1e-14, false)
+    );
+    assert!(f2.allclose(
+        &Tensor::from_slice(&[1.2883105327119917_f64, 0.5484800018141411]),
+        0.,
+        1e-14,
+        false
+    ));
+    let (next, dual) =
+        sparse::proxg_update_sp(&x, &coo, &diag, &lambda, &cfg, &Logger::silent(), 0)?;
+    check_matrix(
+        &next,
+        [
+            [0., 0.9980198408793051, 0.005, 0.015],
+            [-0.003, 0.005, 0.9900999900019994, -0.006],
+        ],
+    );
+    assert!(dual.allclose(&(-next.matmul(&x.tr()).matmul(&x) / 5), 0., 1e-14, false));
+    Ok(())
+}
